@@ -1043,12 +1043,21 @@ class TestFSEvents(ChangedFiles):
                 self.assertEqual(self.scans([]), 1)
                 self.assertEqual(self.scans([]), 0)
 
-    def test_only_a_python_file_in_the_directory_of_the_markers_is_a_change(self):
+    def test_old_markers_are_no_change(self):
         home = self.streams[-1].home
         self.late = [(home, srv.FS_DIR), (os.path.join(home, b'1-1'), srv.FS_FILE)]
         self.assertEqual(self.scans([]), 0)
-        self.late = [(os.path.join(home, b'module.py'), srv.FS_FILE)]
-        self.assertEqual(self.scans([]), 1)
+
+    def test_the_directory_of_the_markers_can_be_in_the_workspace(self):
+        self.home = self.p('tmp')
+        os.mkdir(self.home)
+        srv.FSEvents.stream = None
+        self.relay = srv.Relay(None, [self.root])
+        home = os.path.relpath(os.fsdecode(self.streams[-1].home), os.path.realpath(self.root))
+        for name, flags, scans in (('1-1', srv.FS_FILE, 0), ('module.py', srv.FS_FILE, 1), ('moved', srv.FS_DIR, 1)):
+            with self.subTest(name):
+                self.event(home, name, flags=flags)
+                self.assertEqual(self.scans([]), scans)
 
     def test_the_directory_of_the_markers_can_go(self):
         shutil.rmtree(self.streams[-1].home)
@@ -1067,6 +1076,7 @@ class TestFSEvents(ChangedFiles):
             for _ in range(3):
                 self.assertEqual(self.scans([]), 1)
             self.assertEqual(srv.Stream.marker, number + 2)  # those of the first request
+            self.assertEqual(self.streams, [])
         for scans in (1, 1, 0):
             self.assertEqual(self.scans([]), scans)
 
@@ -1149,6 +1159,20 @@ class TestFSEvents(ChangedFiles):
         self.request()
         self.assertEqual([s.roots for s in self.streams], [[os.fsencode(os.path.realpath(self.root))]])
 
+    def test_a_stream_for_another_target_of_a_link_is_not_used(self):
+        link, other = os.path.join(self.home, 'current'), self.p('other')
+        os.mkdir(other)
+        os.symlink(self.p('pkg'), link)
+
+        def true_path(path, real=srv.true_path):
+            return real(other if path == link else path)  # the link had this target for a moment
+
+        with unittest.mock.patch.object(srv, 'true_path', true_path):
+            self.relay = srv.Relay(None, [link])
+        self.assertTrue(self.relay.watch.changed())
+        self.request()
+        self.assertFalse(self.relay.watch.changed())
+
     def test_an_event_that_cannot_be_read_is_a_change(self):
         with unittest.mock.patch.object(srv.Stream, 'matters', side_effect=ValueError):
             self.event('pkg', 'notes.txt')
@@ -1173,6 +1197,17 @@ class TestStream(ChangedFiles):
             stream.close()
             del stream
             gc.collect()
+
+    def test_a_stream_that_macos_refuses_is_given_back(self):
+        for refused in ('CFArrayCreate', 'FSEventStreamStart'):
+            def library(path, real=ctypes.CDLL, refused=refused):
+                found = real(path)
+                setattr(found, refused, lambda *_: None)
+                return found
+
+            with self.subTest(refused), unittest.mock.patch.object(srv.ctypes, 'CDLL', library):
+                for _ in range(100):  # a second release of an object stops the process
+                    self.assertRaises(OSError, srv.Stream, [srv.true_path(self.root)])
 
     def test_a_folder_that_is_a_pipe_does_not_hold_the_relay(self):
         os.mkfifo(self.p('pipe'))

@@ -431,17 +431,18 @@ class Stream:
         make.restype, make.argtypes = pointer, [pointer, kind, pointer, pointer, ctypes.c_uint64, ctypes.c_double,
                                                 ctypes.c_uint32]
         callback = kind(lambda _stream, _info, size, paths, flags, _ids: self.events(zip(paths[:size], flags[:size])))
-        texts = [text(None, path) for path in [*self.roots, self.home]]
-        if not all(texts):
-            raise OSError('CFStringCreateWithFileSystemRepresentation')
-        callbacks = ctypes.addressof(ctypes.c_byte.in_dll(foundation, 'kCFTypeArrayCallBacks'))
-        paths = array(None, (pointer * len(texts))(*texts), len(texts), callbacks)
-        self.ref = pointer(make(None, callback, None, paths, FS_SINCE_NOW, 0.0, FS_STREAM))
-        for used in (paths, *texts):
+        made = [text(None, path) for path in [*self.roots, self.home]]
+        if all(made):
+            callbacks = ctypes.addressof(ctypes.c_byte.in_dll(foundation, 'kCFTypeArrayCallBacks'))
+            made.append(array(None, (pointer * len(made))(*made), len(made), callbacks))
+        # When macOS made all of them, the last one is the array.
+        self.ref = pointer(make(None, callback, None, made[-1], FS_SINCE_NOW, 0.0, FS_STREAM) if all(made) else None)
+        for used in filter(None, made):
             foundation.CFRelease(pointer(used))
         if not self.ref:
             raise OSError('FSEventStreamCreate')
-        new_queue = ctypes.CDLL(None).dispatch_queue_create
+        libc = ctypes.CDLL(None)
+        new_queue = libc.dispatch_queue_create
         new_queue.restype, new_queue.argtypes = pointer, [ctypes.c_char_p, pointer]
         queue = pointer(new_queue(b'ty-lsp', None))
         services.FSEventStreamSetDispatchQueue(self.ref, queue)
@@ -449,6 +450,7 @@ class Stream:
         if not services.FSEventStreamStart(self.ref):  # FSEvents.h allows no Stop now
             services.FSEventStreamInvalidate(self.ref)
             services.FSEventStreamRelease(self.ref)
+            libc.dispatch_release(queue)
             raise OSError('FSEventStreamStart')
         # callback keeps self. So the stream ends with close() or with the process, not when nothing uses self.
         self.close = weakref.finalize(self, end_stream, services, self.ref, queue, callback)
@@ -473,11 +475,10 @@ class Stream:
     def matters(self, path, flags):
         """Whether a scan compares path. True too for a path that is not below a root: it is a root itself, or its
         spelling is not the one of the root."""
-        above, name = os.path.split(os.fsdecode(path))
-        if path == self.home or os.fsencode(above) == self.home and not compared_name(name):
-            return False  # a marker of an earlier call or of another relay
         if not path.startswith(self.below):
-            return True
+            # home is no root, and a file in it is a marker of an earlier call or of another relay.
+            return self.home not in (path, os.path.dirname(path))
+        above, name = os.path.split(os.fsdecode(path))
         return compared(above, self.coverage) and scanned(name, flags & FS_DIR or not flags & (FS_FILE | FS_LINK))
 
     def caught_up(self):
@@ -513,28 +514,36 @@ class FSEvents(Watch):
 
     def start(self, folders):
         FSEvents.before, FSEvents.linked = self.linked, set()
-        if self.small or not local_filesystems(folders, mac_mounts):
-            return False
         roots = [true_path(folder) for folder in folders]
+        if self.small or not local_filesystems(roots, mac_mounts):
+            return False
         if self.stream and self.stream.roots != roots:
-            self.stream.close()
-            FSEvents.stream = None
+            self.end()
         try:
             FSEvents.stream = self.stream or Stream(roots)
         except (OSError, AttributeError):  # AttributeError: a library without one of the functions
             return False
-        ready = self.stream.caught_up()
+        # A folder that is a link can have had another target when true_path followed it.
+        ready = self.stream.caught_up() and all(look(root) == self.noted[folder]
+                                                for folder, root in zip(folders, roots))
         self.seen = self.stream.count  # these events are for changes that the scan, which starts now, sees
         return ready
+
+    def end(self):
+        if self.stream:
+            self.stream.close()
+        FSEvents.stream = None
 
     def done(self, paths):
         FSEvents.small = paths < MIN_PATHS
         if self.small:
             self.drop()
+            self.end()
 
     def shared(self, st):
         """macOS sent no event for the deletion of a file whose other hard link was gone already. So a file that the
-        last scan had here stays here. A file whose other link no scan saw is not here."""
+        last scan had here stays here. A file is not here when no scan saw its other link, or when a later scan could
+        not read its directory."""
         key = st.st_dev, st.st_ino
         if st.st_nlink > 1 or key in self.before:
             self.linked.add(key)

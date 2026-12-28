@@ -208,8 +208,8 @@ scan to `pyproject.toml` and `ty.toml` directly inside it.
 On Linux and macOS, the relay leaves the scan out when the system reports no change since the last one.
 A system does not report every change, for example a write through a memory map, so the relay also scans
 when the last scan is 60 seconds old. It scans each time on another system, when the system refuses the
-events, or when the mount list at the last scan had a workspace folder or a mount below it that is not on
-ext2, ext3, ext4, Btrfs, XFS or tmpfs (Linux), or APFS or HFS+ (macOS).
+events, or when the mount list at the last scan had a workspace folder within the limit above, or a mount
+below one, that is not on ext2, ext3, ext4, Btrfs, XFS or tmpfs (Linux), or APFS or HFS+ (macOS).
 
 **Linux.** The relay uses inotify. While it leaves scans out, it holds one inotify instance and a watch
 for each directory that the scan reads. They count toward the limits that all programs of the user share.
@@ -219,12 +219,14 @@ and scans each time. Raise that limit on a host where it is low for the number o
 **macOS.** The relay uses FSEvents, which gives an event some time after the change. So before a request the
 relay makes a small file in `$TMPDIR/ty-lsp-<uid>` and waits up to 0.1 seconds for the event of that file.
 When it does not come in that time, earlier events can be late too, and the relay scans before each request
-for the next 60 seconds. A scan of fewer than 400 files and directories takes less time than this wait, so
-the relay then scans each time. In a larger workspace, an answer can miss these changes for up to 60 seconds:
+for the next 60 seconds, or until the workspace folders change. When a scan compares fewer than 400 files and
+directories, the relay scans each time: on two Macs, that took less time than the wait. In a larger workspace,
+an answer can miss these changes for up to 60 seconds:
 
 - a change whose event comes after the one of the small file: macOS gives no guarantee for the order;
 - a write to a file that the other program still has open: macOS gives the event when the file is closed;
-- the deletion of a file that had another hard link, which was gone before the relay saw it.
+- the deletion of a file that had another hard link, when no scan saw that link before it was gone, or when
+  a later scan could not read the directory of the file.
 
 ### Memory limit
 
