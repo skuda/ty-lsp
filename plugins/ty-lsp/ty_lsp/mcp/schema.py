@@ -1,4 +1,36 @@
-SYMBOL = {
+from typing import Literal, NotRequired, TypedDict
+
+
+class Property(TypedDict):
+    type: Literal['string', 'integer']
+    description: str
+    minimum: NotRequired[int]
+
+
+class InputSchema(TypedDict):
+    type: Literal['object']
+    properties: dict[str, Property]
+    required: list[str]
+    additionalProperties: bool
+
+
+class Annotations(TypedDict):
+    title: str
+    readOnlyHint: bool
+    destructiveHint: bool
+    idempotentHint: bool
+    openWorldHint: bool
+
+
+class Tool(TypedDict):
+    name: str
+    title: str
+    description: str
+    inputSchema: InputSchema
+    annotations: Annotations
+
+
+SYMBOL: dict[str, Property] = {
     'symbol': {
         'type': 'string',
         'description': 'A Python name. Qualify it when it is common: Store.load, package.module.Store.',
@@ -16,10 +48,12 @@ SYMBOL = {
         'name for more than one symbol (first column: 1).',
     },
 }
-LIMIT = {'limit': {'type': 'integer', 'minimum': 1, 'description': 'The most results to list (default 100).'}}
+LIMIT: dict[str, Property] = {
+    'limit': {'type': 'integer', 'minimum': 1, 'description': 'The most results to list (default 100).'}
+}
 
 
-def tool(name, title, description, properties, required):
+def tool(name: str, title: str, description: str, properties: dict[str, Property], required: list[str]) -> Tool:
     return {
         'name': name,
         'title': title,
@@ -90,7 +124,7 @@ INSTRUCTIONS = (
 )
 
 
-def check_arguments(schema, arguments):
+def check_arguments(schema: InputSchema, arguments: object) -> str | None:
     """A message about the first argument that does not fit the schema, or None."""
     if not isinstance(arguments, dict):
         return 'arguments must be an object'

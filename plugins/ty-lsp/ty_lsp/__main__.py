@@ -1,7 +1,7 @@
 import os
 import sys
 
-if not __package__:  # python /path/to/ty_lsp instead of python -m ty_lsp
+if __package__ in (None, ''):  # python /path/to/ty_lsp instead of python -m ty_lsp
     package = os.path.dirname(os.path.realpath(__file__))
     if sys.path and os.path.realpath(sys.path[0]) == package:
         sys.path.pop(0)

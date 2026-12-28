@@ -6,7 +6,7 @@ MAX_DIRS = 20000
 SKIP_DIRS = {'node_modules', '__pycache__', 'site-packages'}
 
 
-def has_ty_config(directory):
+def has_ty_config(directory: str) -> bool:
     ty_toml = os.path.join(directory, 'ty.toml')
     try:
         if os.path.isfile(ty_toml):
@@ -20,11 +20,12 @@ def has_ty_config(directory):
         return False
 
 
-def nested_projects(root, max_depth=MAX_DEPTH, max_dirs=MAX_DIRS):
+def nested_projects(root: str, max_depth: int = MAX_DEPTH, max_dirs: int = MAX_DIRS) -> list[str]:
     """Directories below root (not root itself) with a ty configuration, breadth first, sorted per level."""
-    found, level, seen = [], [root], 0
+    found: list[str] = []
+    level, seen = [root], 0
     for _ in range(max_depth):
-        nxt = []
+        nxt: list[str] = []
         for d in level:
             try:
                 entries = sorted(os.scandir(d), key=lambda e: e.name)
@@ -43,7 +44,7 @@ def nested_projects(root, max_depth=MAX_DEPTH, max_dirs=MAX_DIRS):
     return found
 
 
-def project_folders(root):
+def project_folders(root: str) -> list[str]:
     """The ty workspace folders for a workspace root: the root itself when it is a ty project, else
     the ty projects below it, else the root unchanged."""
     if has_ty_config(root):
@@ -51,7 +52,7 @@ def project_folders(root):
     return nested_projects(root) or [root]
 
 
-def project_for_file(path):
+def project_for_file(path: str) -> str | None:
     """The nearest ancestor directory of path with a ty configuration, or None."""
     d = os.path.dirname(os.path.abspath(path))
     while True:

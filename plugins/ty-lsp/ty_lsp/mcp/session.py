@@ -5,8 +5,12 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Mapping, Sequence
+from typing import IO, Literal, cast, overload
 
 from ty_lsp.frames import frame, read_frame
+from ty_lsp.mcp import lsp
+from ty_lsp.messages import Message
 from ty_lsp.relay import NOT_COMPARED
 from ty_lsp.uris import to_path, to_uri
 
@@ -17,7 +21,7 @@ MAX_MISSED = 3  # calls in a row without an answer, before ty is started again
 RELAY = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
-def log(text):
+def log(text: str) -> None:
     try:
         if sys.stderr is not None:  # it is None when the client started this process without one
             sys.stderr.write(text)
@@ -33,24 +37,30 @@ class Cancelled(Exception):
     """The client cancelled the call or closed stdin, so nobody waits for an answer."""
 
 
+type Inbox = queue.Queue[Message | None]
+type Outbox = queue.Queue[Mapping[str, object] | None]
+
+
 class Ty:
     """An LSP client of one relay process."""
 
-    def __init__(self, root):
+    def __init__(self, root: str) -> None:
         self.root = root
-        self.server = None
+        self.server: subprocess.Popen[bytes] | None = None
         self.cancelled = threading.Event()  # ends the call that runs
-        self.inbox = queue.Queue()  # the answers of ty, None at the end, and an empty message from cancel()
-        self.stale = []  # the folders that the relay does not compare with the disk
-        self.folders = set()  # the workspace folders of ty
-        self.problems = collections.deque(maxlen=3)  # the errors that ty wants to show to a person
+        self.inbox: Inbox = queue.Queue()  # the answers of ty, None at the end, and an empty message from cancel()
+        self.stale: list[str] = []  # the folders that the relay does not compare with the disk
+        self.folders: set[str] = set()  # the workspace folders of ty
+        self.problems: collections.deque[str] = collections.deque(maxlen=3)  # errors for the user
         self.missed = 0
         self.next_id = 0
         self.deadline = 0.0
-        self.opened = set()  # uris
+        self.opened: set[str] = set()  # uris
 
-    def start(self):
-        self.inbox, self.outbox, self.errors = queue.Queue(), queue.Queue(), collections.deque(maxlen=5)
+    def start(self) -> None:
+        self.inbox = queue.Queue()
+        self.outbox: Outbox = queue.Queue()
+        self.errors: collections.deque[str] = collections.deque(maxlen=5)
         self.stale, self.folders, self.missed = [], set(), 0
         self.problems.clear()
         self.server = subprocess.Popen(
@@ -60,6 +70,7 @@ class Ty:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        assert self.server.stdin is not None
         threading.Thread(target=self.write_messages, args=(self.server.stdin, self.outbox), daemon=True).start()
         self.readers = [
             threading.Thread(target=self.read_answers, args=(self.server, self.inbox, self.outbox), daemon=True),
@@ -87,13 +98,14 @@ class Ty:
             },
         )
         # A column of the MCP server is an index into a str. LSP lets a server answer with utf-16 columns instead.
-        encoding = ((result or {}).get('capabilities') or {}).get('positionEncoding') or 'utf-16'
+        capabilities = (result.get('capabilities', {}) or {}) if result is not None else {}
+        encoding = capabilities.get('positionEncoding') or 'utf-16'
         if encoding != 'utf-32':
             raise ToolError(f'this ty counts columns in {encoding}, and ty-lsp-mcp needs utf-32. Use a newer ty.')
         self.send({'method': 'initialized', 'params': {}})
 
     @staticmethod
-    def write_messages(pipe, outbox):
+    def write_messages(pipe: IO[bytes], outbox: Outbox) -> None:
         """Write until None. Only this thread waits when the relay does not read, so a call keeps its deadline."""
         try:
             with pipe:
@@ -103,7 +115,8 @@ class Ty:
         except BrokenPipeError:  # the relay stopped; read_answers reports it
             pass
 
-    def read_answers(self, server, inbox, outbox):
+    def read_answers(self, server: subprocess.Popen[bytes], inbox: Inbox, outbox: Outbox) -> None:
+        assert server.stdout is not None
         while True:
             raw, msg = read_frame(server.stdout)
             if raw is None:
@@ -113,22 +126,26 @@ class Ty:
                 continue
             if 'method' not in msg:
                 inbox.put(msg)
-            elif 'id' in msg:
-                if msg['method'] == 'workspace/configuration':  # for each folder, also a later one
-                    self.folders.update(to_path(i['scopeUri']) for i in msg['params']['items'] if i.get('scopeUri'))
-                outbox.put({'id': msg['id'], **self.answer(msg)})
-            elif msg['method'] == 'window/showMessage' and msg['params'].get('type') == 1:
-                if msg['params']['message'] not in self.problems:
-                    self.problems.append(msg['params']['message'])
-            elif msg['method'] == 'telemetry/event' and NOT_COMPARED in (msg.get('params') or {}):
-                self.stale.append(msg['params'][NOT_COMPARED])
+                continue
+            method = cast(str, msg['method'])
+            params = cast(Message, msg.get('params') or {})
+            if 'id' in msg:
+                if method == 'workspace/configuration':  # for each folder, also a later one
+                    items = cast(Sequence[Mapping[str, str]], params['items'])
+                    self.folders.update(to_path(i['scopeUri']) for i in items if i.get('scopeUri', ''))
+                outbox.put({'id': msg['id'], **self.answer(method, params)})
+            elif method == 'window/showMessage' and params.get('type') == 1:
+                text = cast(str, params['message'])
+                if text not in self.problems:
+                    self.problems.append(text)
+            elif method == 'telemetry/event' and NOT_COMPARED in params:
+                self.stale.append(cast(str, params[NOT_COMPARED]))
 
     @staticmethod
-    def answer(msg):
+    def answer(method: str, params: Message) -> Message:
         """The answer to a request from ty. No request may change a file, so workspace/applyEdit gets an error."""
-        method = msg['method']
         if method == 'workspace/configuration':
-            return {'result': [None] * len(msg['params']['items'])}
+            return {'result': [None] * len(cast(Sequence[object], params['items']))}
         if method in (
             'client/registerCapability',
             'client/unregisterCapability',
@@ -138,33 +155,75 @@ class Ty:
         return {'error': {'code': -32601, 'message': f'{method} is not supported'}}
 
     @staticmethod
-    def read_errors(server, errors):
+    def read_errors(server: subprocess.Popen[bytes], errors: collections.deque[str]) -> None:
+        assert server.stderr is not None
         for line in server.stderr:
             text = line.decode(errors='replace')
             errors.append(text.rstrip())
             log(text)
 
-    def send(self, msg):
+    def send(self, msg: Mapping[str, object]) -> None:
         self.outbox.put(msg)
 
-    def cancel(self):
+    def cancel(self) -> None:
         """End the call that runs. Another thread calls this."""
         self.cancelled.set()
         self.inbox.put({})  # wait_for reads the event before it waits, so it sees one of the two
 
-    def request(self, method, params):
+    @overload
+    def request(self, method: Literal['initialize'], params: Mapping[str, object]) -> lsp.InitializeResult | None: ...
+
+    @overload
+    def request(
+        self, method: Literal['textDocument/documentSymbol'], params: Mapping[str, object]
+    ) -> list[lsp.Symbol] | None: ...
+
+    @overload
+    def request(
+        self, method: Literal['textDocument/definition'], params: Mapping[str, object]
+    ) -> list[lsp.Link] | None: ...
+
+    @overload
+    def request(
+        self, method: Literal['workspace/symbol'], params: Mapping[str, object]
+    ) -> list[lsp.WorkspaceSymbol] | None: ...
+
+    @overload
+    def request(
+        self, method: Literal['textDocument/references'], params: Mapping[str, object]
+    ) -> list[lsp.Location] | None: ...
+
+    @overload
+    def request(
+        self, method: Literal['textDocument/prepareCallHierarchy'], params: Mapping[str, object]
+    ) -> list[Message] | None: ...
+
+    @overload
+    def request(
+        self, method: Literal['callHierarchy/incomingCalls'], params: Mapping[str, object]
+    ) -> list[lsp.IncomingCall] | None: ...
+
+    @overload
+    def request(self, method: Literal['textDocument/hover'], params: Mapping[str, object]) -> lsp.Hover | None: ...
+
+    @overload
+    def request(
+        self, method: Literal['textDocument/diagnostic'], params: Mapping[str, object]
+    ) -> lsp.Diagnostics | None: ...
+
+    def request(self, method: str, params: Mapping[str, object]) -> object:
         for _ in range(3):
             self.next_id += 1
             self.send({'id': self.next_id, 'method': method, 'params': params})
             msg = self.wait_for(self.next_id, method)
-            error = msg.get('error')
+            error = cast(Message | None, msg.get('error'))
             if error is None:
                 return msg.get('result')
             if error.get('code') not in (-32801, -32802):  # content modified, server cancelled
                 break
         raise ToolError(f'ty refused {method}: {error.get("message")}')
 
-    def wait_for(self, wanted, method):
+    def wait_for(self, wanted: int, method: str) -> Message:
         while True:
             left = self.deadline - time.monotonic()
             if self.cancelled.is_set() or left <= 0:
@@ -205,7 +264,7 @@ class Ty:
                 self.missed = 0
                 return msg
 
-    def stop(self, secs=None):
+    def stop(self, secs: float | None = None) -> int | None:
         """End the relay, if it runs. Return its exit code."""
         if self.server is None:
             return None
@@ -223,13 +282,14 @@ class Ty:
                 break
             except subprocess.TimeoutExpired:
                 pass
+        assert server.stdout is not None and server.stderr is not None
         for reader, pipe in zip(self.readers, (server.stdout, server.stderr), strict=True):
             reader.join(timeout=1)
             if not reader.is_alive():
                 pipe.close()
         return code
 
-    def begin(self, received):
+    def begin(self, received: float) -> None:
         """Start ty, if it does not run, for a call that came at this time."""
         self.deadline = received + CALL_SECS
         if self.deadline <= time.monotonic():
@@ -243,13 +303,13 @@ class Ty:
                 self.stop(HURRY_SECS)
                 raise
 
-    def end(self):
+    def end(self) -> None:
         """Close the documents of this call, so that ty does not keep them as open files."""
         for uri in self.opened:
             self.send({'method': 'textDocument/didClose', 'params': {'textDocument': {'uri': uri}}})
         self.opened = set()
 
-    def open(self, path, text):
+    def open(self, path: str, text: str) -> str:
         """Open the document and return its uri."""
         uri = to_uri(path)
         if uri not in self.opened:

@@ -4,6 +4,8 @@ import tempfile
 import threading
 import time
 import weakref
+from collections.abc import Callable, Iterable
+from typing import ClassVar, override
 
 from ty_lsp.scan import compared, look, scanned
 from ty_lsp.watch.common import RESCAN_SECS, Watch, local_filesystems, true_path
@@ -17,7 +19,7 @@ MARKER_SECS = 0.1  # see Stream
 MIN_PATHS = 1000  # see FSEvents
 
 
-def end_stream(services, stream, queue, _callback):
+def end_stream(services: ctypes.CDLL, stream: ctypes.c_void_p, queue: ctypes.c_void_p, _callback: object) -> None:
     """End an FSEvents stream. macOS can still run the callback after Invalidate, and Python must not free it then or
     end the process. So this waits until the queue has run what it had, with an empty job: free(NULL)."""
     libc = ctypes.CDLL(None)
@@ -37,10 +39,14 @@ class Stream:
     for an earlier change can come after the one of the marker. A marker that takes longer than MARKER_SECS is a sign
     of that, and then caught_up() of this stream is False for RESCAN_SECS."""
 
+    close: Callable[[], object]
     marker = 0  # the number of the last marker of this process: a late event for an earlier stream matches no new one
 
-    def __init__(self, roots):
-        self.roots, self.count, self.wanted, self.reached, self.slow = roots, 0, None, None, 0
+    def __init__(self, roots: list[bytes]) -> None:
+        self.roots, self.count = roots, 0
+        self.wanted: bytes | None = None
+        self.reached: bytes | None = None
+        self.slow = 0.0
         self.below = tuple(root.rstrip(b'/') + b'/' for root in roots)
         self.coverage = {os.fsdecode(root): True for root in roots}  # see compared
         self.news = threading.Condition()
@@ -49,7 +55,7 @@ class Stream:
         self.home = true_path(home)
         self.create()
 
-    def create(self):
+    def create(self) -> None:
         """Start the stream. OSError when macOS refuses it."""
         pointer = ctypes.c_void_p
         foundation = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
@@ -74,7 +80,9 @@ class Stream:
             pointer,
             [pointer, kind, pointer, pointer, ctypes.c_uint64, ctypes.c_double, ctypes.c_uint32],
         )
-        callback = kind(lambda _stream, _info, size, paths, flags, _ids: self.events(zip(paths[:size], flags[:size])))
+        callback = kind(
+            lambda _stream, _info, size, paths, flags, _ids: self.events(zip(paths[:size], flags[:size], strict=True))
+        )
         made = [text(None, path) for path in [*self.roots, self.home]]
         if all(made):
             callbacks = ctypes.addressof(ctypes.c_byte.in_dll(foundation, 'kCFTypeArrayCallBacks'))
@@ -99,15 +107,15 @@ class Stream:
         # callback keeps self. So the stream ends with close() or with the process, not when nothing uses self.
         self.close = weakref.finalize(self, end_stream, services, self.ref, queue, callback)
 
-    def flush(self, call):
+    def flush(self, call: str) -> None:
         getattr(self.services, 'FSEventStreamFlush' + call)(self.ref)
 
-    def events(self, events):
+    def events(self, events: Iterable[tuple[bytes, int]]) -> None:
         """Runs in a thread of macOS for each group of events, (path, flags) each."""
         with self.news:
-            for path, flags in events:
+            for raw_path, flags in events:
                 try:
-                    path = path.rstrip(b'/')
+                    path = raw_path.rstrip(b'/')
                     if path == self.wanted:
                         self.reached = path
                     else:
@@ -116,7 +124,7 @@ class Stream:
                     self.count += 1
             self.news.notify_all()
 
-    def matters(self, path, flags):
+    def matters(self, path: bytes, flags: int) -> bool:
         """Whether a scan compares path. True too for a path that is not below a root: it is a root itself, or its
         spelling is not the one of the root."""
         if not path.startswith(self.below):
@@ -125,7 +133,7 @@ class Stream:
         above, name = os.path.split(os.fsdecode(path))
         return compared(above, self.coverage) and scanned(name, flags & FS_DIR or not flags & (FS_FILE | FS_LINK))
 
-    def caught_up(self):
+    def caught_up(self) -> bool:
         """Whether the events for the changes before this call came, as far as macOS can show it."""
         if time.monotonic() < self.slow:
             return False
@@ -151,41 +159,47 @@ class FSEvents(Watch):
     """The Watch of macOS. One Stream serves the scans one after the other, as long as the roots are the same.
 
     A marker took 12 ms on the Macs of GitHub, and the scan of 900 paths 6 to 23 ms. A scan also needs no order of
-    events. So after a scan of fewer than MIN_PATHS paths there is no Stream, and the relay scans before each request."""
+    events. So done() closes the Stream after a scan of fewer than MIN_PATHS paths."""
 
-    stream, small = None, False
-    linked, before = set(), set()  # device and inode of files with, or before with, another hard link; see shared
+    stream: ClassVar[Stream | None] = None
+    small = False
+    linked: ClassVar[set[tuple[int, int]]] = set()
+    before: ClassVar[set[tuple[int, int]]] = set()  # device and inode from the previous scan; see shared
 
-    def start(self, folders):
+    @override
+    def start(self, folders: list[str]) -> bool:
         FSEvents.before, FSEvents.linked = self.linked, set()
         roots = [true_path(folder) for folder in folders]
         if self.small or not local_filesystems(roots, mac_mounts):
             return False
-        if self.stream and self.stream.roots != roots:
+        if self.stream is not None and self.stream.roots != roots:
             self.end()
         try:
-            FSEvents.stream = self.stream or Stream(roots)
+            stream = self.stream if self.stream is not None else Stream(roots)
+            FSEvents.stream = stream
         except (OSError, AttributeError):  # AttributeError: a library without one of the functions
             return False
         # A folder that is a link can have had another target when true_path followed it.
-        ready = self.stream.caught_up() and all(
-            look(root) == self.noted[folder] for folder, root in zip(folders, roots)
+        ready = stream.caught_up() and all(
+            look(root) == self.noted[folder] for folder, root in zip(folders, roots, strict=True)
         )
-        self.seen = self.stream.count  # these events are for changes that the scan, which starts now, sees
+        self.seen = stream.count  # these events are for changes that the scan, which starts now, sees
         return ready
 
-    def end(self):
-        if self.stream:
+    def end(self) -> None:
+        if self.stream is not None:
             self.stream.close()
         FSEvents.stream = None
 
-    def done(self, paths):
+    @override
+    def done(self, paths: int) -> None:
         FSEvents.small = paths < MIN_PATHS
         if self.small:
             self.drop()
             self.end()
 
-    def shared(self, st):
+    @override
+    def shared(self, st: os.stat_result) -> bool:
         """macOS sent no event for the deletion of a file whose other hard link was gone already. So a file that the
         last scan had here stays here. A file is not here when no scan saw its other link, or when a later scan could
         not read its directory."""
@@ -194,5 +208,7 @@ class FSEvents(Watch):
             self.linked.add(key)
         return key in self.linked
 
-    def event(self):
-        return self.stream.count != self.seen or not self.stream.caught_up() or self.stream.count != self.seen
+    @override
+    def event(self) -> bool:
+        stream = self.stream
+        return stream is None or stream.count != self.seen or not stream.caught_up() or stream.count != self.seen

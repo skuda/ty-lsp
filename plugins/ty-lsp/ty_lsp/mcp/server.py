@@ -33,11 +33,14 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Mapping
+from typing import IO, TypedDict, TypeGuard, cast
 
 from ty_lsp import __version__
 from ty_lsp.mcp.schema import INSTRUCTIONS, SCHEMAS, TOOLS, check_arguments
 from ty_lsp.mcp.session import Cancelled, ToolError, log
 from ty_lsp.mcp.tools import Tools
+from ty_lsp.messages import Json, Message, RequestId
 
 MODERN = '2026-07-28'
 LEGACY = ('2025-11-25', '2025-06-18', '2024-11-05')
@@ -46,11 +49,20 @@ CAPABILITIES = {'tools': {}}
 SERVER = {'name': 'ty-lsp', 'version': __version__}
 
 
+class Request(TypedDict):
+    id: str | int
+    method: str
+    params: Message
+
+
+type Reply = dict[str, object]
+
+
 class RpcError(Exception):
     """A request that gets an error. The arguments are those of error_reply after the id."""
 
 
-def error_reply(request_id, code, message, data=None):
+def error_reply(request_id: RequestId, code: int, message: str, data: Json = None) -> Reply:
     error = {'code': code, 'message': message, **({} if data is None else {'data': data})}
     return {'jsonrpc': '2.0', 'id': request_id, 'error': error}
 
@@ -58,16 +70,16 @@ def error_reply(request_id, code, message, data=None):
 class Server:
     """The MCP side. The thread that calls serve() reads the messages; a second thread makes the tool calls."""
 
-    def __init__(self, tools, inp, out):
+    def __init__(self, tools: Tools, inp: IO[bytes], out: IO[bytes]) -> None:
         self.tools, self.inp, self.out = tools, inp, out
         self.legacy = False  # after an initialize request
         self.turn = threading.Condition()  # guards the attributes below, and out
-        self.calls = collections.deque()  # (request, time of its receipt)
-        self.running = None  # the call that the worker makes
-        self.received = None  # the time of its receipt
+        self.calls: collections.deque[tuple[Request, float]] = collections.deque()  # (request, time of its receipt)
+        self.running: Request | None = None  # the call that the worker makes
+        self.received: float | None = None  # the time of its receipt
         self.closed = False
 
-    def serve(self):
+    def serve(self) -> None:
         worker = threading.Thread(target=self.work, daemon=True)
         worker.start()
         try:
@@ -82,7 +94,7 @@ class Server:
             worker.join()
             self.tools.ty.stop()
 
-    def work(self):
+    def work(self) -> None:
         while True:
             with self.turn:
                 while not self.calls and not self.closed:
@@ -97,7 +109,7 @@ class Server:
                 if not self.tools.ty.cancelled.is_set():
                     self.write(reply)
 
-    def write(self, reply):
+    def write(self, reply: Reply) -> None:
         with self.turn:
             try:
                 self.out.write(json.dumps(reply).encode() + b'\n')
@@ -105,25 +117,30 @@ class Server:
             except BrokenPipeError:  # the client is gone; the end of stdin follows
                 pass
 
-    def receive(self, line):
+    def receive(self, line: bytes) -> None:
         try:
-            msg = json.loads(line)
+            data = cast(Json, json.loads(line))
         except (ValueError, RecursionError):
-            return self.write(error_reply(None, -32700, 'not JSON'))
-        error = envelope_error(msg)
+            self.write(error_reply(None, -32700, 'not JSON'))
+            return
+        error = envelope_error(data)
         if error is not None:
             self.write(error)
-        elif 'id' not in msg:
-            if msg['method'] == 'notifications/cancelled':
-                self.cancel(msg['params'].get('requestId'))
-        elif msg['method'] == 'tools/call':
+        elif isinstance(data, dict) and 'id' not in data:
+            if data['method'] == 'notifications/cancelled':
+                self.cancel(cast(Message, data['params']).get('requestId'))
+        else:
+            self.dispatch(cast(Request, data))
+
+    def dispatch(self, msg: Request) -> None:
+        if msg['method'] == 'tools/call':
             with self.turn:
                 self.calls.append((msg, time.monotonic()))
                 self.turn.notify()
         else:
             self.write(self.reply(msg))
 
-    def cancel(self, request_id):
+    def cancel(self, request_id: object) -> None:
         """End a call without an answer. A request that has its answer already, or never came, is ignored."""
         if not is_id(request_id):
             return
@@ -133,7 +150,7 @@ class Server:
             else:
                 self.calls = collections.deque(c for c in self.calls if c[0]['id'] != request_id)
 
-    def reply(self, msg):
+    def reply(self, msg: Request) -> Reply:
         try:
             return {'jsonrpc': '2.0', 'id': msg['id'], 'result': self.answer(msg['method'], msg['params'])}
         except RpcError as e:
@@ -142,7 +159,7 @@ class Server:
             log(traceback.format_exc())
             return error_reply(msg['id'], -32603, f'ty-lsp-mcp failed on this request: {type(e).__name__}: {e}')
 
-    def answer(self, method, params):
+    def answer(self, method: str, params: Message) -> Reply:
         """The result of a request."""
         meta = params.get('_meta', {})
         if not isinstance(meta, dict):
@@ -171,7 +188,7 @@ class Server:
             result = self.call(method, params)
         return {'resultType': 'complete', '_meta': {META + 'serverInfo': SERVER}, **result}
 
-    def legacy_answer(self, method, params):
+    def legacy_answer(self, method: str, params: Message) -> Reply:
         if method == 'ping':
             return {}
         if method == 'initialize':
@@ -189,7 +206,7 @@ class Server:
             return {'tools': TOOLS}
         return self.call(method, params)
 
-    def call(self, method, params):
+    def call(self, method: str, params: Message) -> Reply:
         if method != 'tools/call':
             raise RpcError(-32601, f'{method} is not supported')
         name, arguments = params.get('name'), params.get('arguments')
@@ -200,7 +217,12 @@ class Server:
         if problem is None:
             try:
                 return {
-                    'content': [{'type': 'text', 'text': self.tools.call(name, arguments, self.received)}],
+                    'content': [
+                        {
+                            'type': 'text',
+                            'text': self.tools.call(name, cast(Mapping[str, str | int], arguments), self.received),
+                        }
+                    ],
                     'isError': False,
                 }
             except ToolError as e:
@@ -210,29 +232,29 @@ class Server:
         return {'content': [{'type': 'text', 'text': problem}], 'isError': True}
 
 
-def is_id(value):
+def is_id(value: object) -> TypeGuard[str | int]:
     return type(value) in (str, int)  # True is an int, and equals 1
 
 
-def envelope_error(msg):
+def envelope_error(msg: Json) -> Reply | None:
     """The answer to a message that is no JSON-RPC request or notification, or None. Params that are left out become
     an empty object."""
     if not isinstance(msg, dict) or not isinstance(msg.get('method'), str):
         return error_reply(None, -32600, 'not a request')
     if 'id' in msg and not is_id(msg['id']):
         return error_reply(None, -32600, 'id must be a string or a whole number')
-    if msg.get('params') is None or 'id' not in msg and not isinstance(msg['params'], dict):
+    if msg.get('params') is None or ('id' not in msg and not isinstance(msg['params'], dict)):
         msg['params'] = {}  # a notification gets no answer, so its wrong params count as none
     if not isinstance(msg['params'], dict):
-        return error_reply(msg['id'], -32602, 'params must be an object')
+        return error_reply(cast(RequestId, msg['id']), -32602, 'params must be an object')
     return None
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description='Read-only MCP server for Python code navigation with ty.')
     parser.add_argument(
         '--root',
-        default=os.environ.get('TY_LSP_ROOT') or os.getcwd(),
+        default=os.environ.get('TY_LSP_ROOT', '') or os.getcwd(),
         help='workspace root (default: $TY_LSP_ROOT, else the working directory)',
     )
     root = parser.parse_args().root

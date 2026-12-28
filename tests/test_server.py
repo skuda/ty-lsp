@@ -1,3 +1,4 @@
+import contextlib
 import fcntl
 import io
 import json
@@ -11,27 +12,30 @@ import threading
 import time
 import unittest
 import unittest.mock
+from typing import TextIO, cast
 
-from support import BIN, FAKE_IO, FAKE_TY, SCRIPT, TY_TABLE, Tree, write
+from support import BIN, FAKE_IO, FAKE_TY, SCRIPT, TY_TABLE, Tree, read_message, write
 from ty_lsp.executable import sha256_of
-from ty_lsp.frames import frame, read_frame
+from ty_lsp.frames import frame
+from ty_lsp.messages import Json, Message
 from ty_lsp.relay import Relay
 from ty_lsp.server import copy_out
 from ty_lsp.uris import to_uri
 
 
 class TestCopyOut(unittest.TestCase):
-    def end(self, code, stderr):
+    def end(self, code: int, stderr: TextIO) -> int:
         """Run copy_out for a ty that ended with this code; return the exit code of the relay."""
         ty = unittest.mock.Mock(stdout=io.BytesIO(), **{'wait.return_value': code})
-        with unittest.mock.patch.object(sys, 'stderr', stderr), unittest.mock.patch.object(os, '_exit') as leave:
-            try:
-                copy_out(ty, io.BytesIO(), Relay(None, []), None)
-            except BrokenPipeError:
-                pass
-        return leave.call_args.args[0]
+        with (
+            unittest.mock.patch.object(sys, 'stderr', stderr),
+            unittest.mock.patch.object(os, '_exit') as leave,
+            contextlib.suppress(BrokenPipeError),
+        ):
+            copy_out(ty, io.BytesIO(), Relay(io.BytesIO(), []), None)
+        return cast(int, leave.call_args.args[0])
 
-    def test_a_signal_is_named_and_only_a_sigkill_with_the_memory_limit(self):
+    def test_a_signal_is_named_and_only_a_sigkill_with_the_memory_limit(self) -> None:
         hint = ' A memory limit can do that; see TY_LSP_MEMORY_MAX.'
         for code, expected in (
             (-9, f'ty-lsp: signal 9 stopped ty.{hint}\n'),
@@ -44,12 +48,12 @@ class TestCopyOut(unittest.TestCase):
                 self.assertEqual(self.end(code, stderr), max(code, 0) if code >= 0 else 1)
                 self.assertEqual(stderr.getvalue(), expected)
 
-    def test_the_relay_ends_also_when_nobody_reads_its_stderr(self):
+    def test_the_relay_ends_also_when_nobody_reads_its_stderr(self) -> None:
         self.assertEqual(self.end(-9, unittest.mock.Mock(**{'write.side_effect': BrokenPipeError})), 1)
 
 
 class TestRelayEndToEnd(Tree):
-    def start(self, source, change='pass', **env):
+    def start(self, source: str, change: str = 'pass', **env: str) -> subprocess.Popen[bytes]:
         """The relay as a process that got initialize. change is code that runs before its main(), with the modules
         relay, scan and server. A timer ends the relay, so that no test waits for it without a limit."""
         code = f'import sys\nfrom ty_lsp import relay, scan, server\n{change}\nsys.exit(server.main())\n'
@@ -67,6 +71,7 @@ class TestRelayEndToEnd(Tree):
                 **env,
             ),
         )
+        assert relay.stdin is not None and relay.stdout is not None and relay.stderr is not None
         timer = threading.Timer(30, relay.kill)
         timer.start()
         for end in (relay.stdin.close, relay.stdout.close, relay.stderr.close, relay.wait, relay.kill, timer.cancel):
@@ -75,14 +80,16 @@ class TestRelayEndToEnd(Tree):
         return relay
 
     @staticmethod
-    def ask(relay, method, **params):
+    def ask(relay: subprocess.Popen[bytes], method: str, **params: Json) -> None:
+        assert relay.stdin is not None
         relay.stdin.write(frame({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
         relay.stdin.flush()
 
-    def answers(self, relay, count):
-        return [read_frame(relay.stdout)[1] for _ in range(count)]
+    def answers(self, relay: subprocess.Popen[bytes], count: int) -> list[Message]:
+        assert relay.stdout is not None
+        return [read_message(relay.stdout) for _ in range(count)]
 
-    def test_a_sigterm_while_ty_starts_ends_it(self):
+    def test_a_sigterm_while_ty_starts_ends_it(self) -> None:
         relay = self.start(
             '#!/bin/sh\nexec sleep 60\n',
             textwrap.dedent("""\
@@ -95,12 +102,13 @@ class TestRelayEndToEnd(Tree):
             server.die_with_parent = slow
             """),
         )
+        assert relay.stderr is not None
         pid = int(relay.stderr.readline())
         relay.terminate()
         relay.wait(timeout=20)
         self.assert_ends(pid)
 
-    def test_ty_does_not_inherit_a_blocked_sigterm(self):
+    def test_ty_does_not_inherit_a_blocked_sigterm(self) -> None:
         relay = self.start(
             FAKE_IO
             + textwrap.dedent("""\
@@ -109,9 +117,11 @@ class TestRelayEndToEnd(Tree):
             read()
             """)
         )
-        self.assertNotIn(signal.SIGTERM, self.answers(relay, 1)[0]['result']['blocked'])
+        result = self.answers(relay, 1)[0]['result']
+        assert isinstance(result, dict) and isinstance(result['blocked'], list)
+        self.assertNotIn(signal.SIGTERM, result['blocked'])
 
-    def test_a_sigterm_ends_a_ty_that_ignores_it(self):
+    def test_a_sigterm_ends_a_ty_that_ignores_it(self) -> None:
         relay = self.start(
             FAKE_IO
             + textwrap.dedent("""\
@@ -122,11 +132,12 @@ class TestRelayEndToEnd(Tree):
             """)
         )
         pid = self.answers(relay, 2)[1]['params']
+        assert isinstance(pid, int)
         relay.terminate()
         relay.wait(timeout=20)
         self.assert_ends(pid)
 
-    def test_a_notification_of_the_relay_does_not_land_in_an_answer_of_ty(self):
+    def test_a_notification_of_the_relay_does_not_land_in_an_answer_of_ty(self) -> None:
         relay = self.start(
             FAKE_IO
             + textwrap.dedent("""\
@@ -139,6 +150,7 @@ class TestRelayEndToEnd(Tree):
         )
         self.answers(relay, 1)
         self.ask(relay, 'large')
+        assert relay.stdout is not None and relay.stderr is not None
         while relay.poll() is None and fcntl.ioctl(relay.stdout, termios.FIONREAD, bytes(4)) == bytes(4):
             time.sleep(0.01)
         # The answer is larger than the pipe, so the relay's write of it now waits for a reader.
@@ -151,7 +163,7 @@ class TestRelayEndToEnd(Tree):
             [m.get('id', m.get('method')) for m in self.answers(relay, 3)], ['large', 'telemetry/event', 'small']
         )
 
-    def test_jemalloc_default_and_user_settings(self):
+    def test_jemalloc_default_and_user_settings(self) -> None:
         fake = self.fake_ty(
             '#!/usr/bin/env python3\nimport os\n'
             'open(os.environ["FAKE_LOG"], "w").write(os.environ["_RJEM_MALLOC_CONF"])\n'
@@ -164,6 +176,7 @@ class TestRelayEndToEnd(Tree):
                     env['_RJEM_MALLOC_CONF'] = value
                 run = subprocess.run(
                     [sys.executable, SCRIPT],
+                    check=False,
                     input=frame({'jsonrpc': '2.0', 'method': 'exit'}),
                     capture_output=True,
                     env=env,
@@ -174,7 +187,7 @@ class TestRelayEndToEnd(Tree):
                 with open(self.p('fake.log')) as f:
                     self.assertEqual(f.read(), 'background_thread:true' if value is None else value)
 
-    def test_venv_binary_starts_from_its_cache_copy(self):
+    def test_venv_binary_starts_from_its_cache_copy(self) -> None:
         api = self.p('main', 'backend', 'api')
         write(os.path.join(api, 'pyproject.toml'), TY_TABLE)
         venv_ty = os.path.join(api, '.venv', 'bin', 'ty')
@@ -193,6 +206,7 @@ class TestRelayEndToEnd(Tree):
         env.update(FAKE_LOG=self.p('fake.log'), FAKE_ARGV0=self.p('argv0'), XDG_CACHE_HOME=self.p('cache'))
         run = subprocess.run(
             [sys.executable, SCRIPT],
+            check=False,
             input=b''.join(frame(m) for m in frames),
             capture_output=True,
             env=env,
@@ -203,7 +217,7 @@ class TestRelayEndToEnd(Tree):
         with open(self.p('argv0')) as f:
             self.assertEqual(f.read(), self.p('cache', 'ty-lsp', sha256_of(venv_ty)[:16], 'ty'))
 
-    def test_initialize_is_rewritten_and_folder_added_before_did_open(self):
+    def test_initialize_is_rewritten_and_folder_added_before_did_open(self) -> None:
         main_api, wt_api = self.p('main', 'backend', 'api'), self.p('wt', 'backend', 'api')
         for api in (main_api, wt_api):
             write(os.path.join(api, 'pyproject.toml'), TY_TABLE)
@@ -235,7 +249,13 @@ class TestRelayEndToEnd(Tree):
         data = b''.join(frame(m) for m in frames)
         env = dict(os.environ, TY_LSP_BIN=fake, FAKE_LOG=log)
         run = subprocess.run(
-            [sys.executable, SCRIPT], input=data, capture_output=True, env=env, cwd=self.p('main'), timeout=30
+            [sys.executable, SCRIPT],
+            check=False,
+            input=data,
+            capture_output=True,
+            env=env,
+            cwd=self.p('main'),
+            timeout=30,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         with open(log) as f:
@@ -254,7 +274,7 @@ class TestRelayEndToEnd(Tree):
         self.assertEqual(got[0]['params']['rootUri'], to_uri(main_api))
         self.assertEqual(got[2]['params']['event']['added'][0]['uri'], to_uri(wt_api))
         out = io.BytesIO(run.stdout)
-        answers = [read_frame(out)[1] for _ in range(2)]
-        self.assertEqual(answers[0]['result']['capabilities']['textDocumentSync'], {'openClose': True, 'change': 1})
+        answers = [read_message(out) for _ in range(2)]
+        self.assertEqual(answers[0]['result'], {'capabilities': {'textDocumentSync': {'openClose': True, 'change': 1}}})
         self.assertEqual(answers[1], {'jsonrpc': '2.0', 'id': 1, 'result': None})
         self.assertIn(b'"id":0', run.stdout.replace(b' ', b''))

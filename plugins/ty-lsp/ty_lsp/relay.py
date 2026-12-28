@@ -66,34 +66,40 @@ copied unchanged.
 import os
 import stat
 import sys
+from dataclasses import dataclass
+from typing import IO, cast
 
 from ty_lsp.frames import frame
+from ty_lsp.messages import DocumentParams, FileEvent, InitializeParams, Json, Message, RequestId
 from ty_lsp.projects import project_folders, project_for_file
-from ty_lsp.scan import DIR, MAX_WATCHED, compared, config_paths, config_state, disk_state, look
+from ty_lsp.scan import DIR, MAX_WATCHED, State, compared, config_paths, config_state, disk_state, look
 from ty_lsp.uris import to_path, to_uri
 from ty_lsp.watch import WATCH
 
 NOT_COMPARED = 'tyLspNotCompared'  # the key of a telemetry/event with the path of a folder over MAX_WATCHED
 
 
-def rewrite_initialize(msg, cwd):
+def rewrite_initialize(msg: Message, cwd: str) -> tuple[Message, list[str]]:
     """Return (message, folders) with the workspace folders replaced by the ty project folders."""
-    params = msg.get('params') or {}
-    root_uri = params.get('rootUri')
-    root = to_path(root_uri) if root_uri else (params.get('rootPath') or cwd)
+    params = cast(Message, msg.get('params') or {})
+    init = cast(InitializeParams, params)
+    root_uri, root_path = init.get('rootUri'), init.get('rootPath')
+    root = cwd if root_path in (None, '') else root_path
+    if root_uri not in (None, ''):
+        root = to_path(root_uri)
     folders = project_folders(root)
     if folders == [root]:
         return msg, folders
-    params = dict(
-        params,
-        rootUri=to_uri(folders[0]),
-        rootPath=folders[0],
-        workspaceFolders=[{'uri': to_uri(f), 'name': os.path.basename(f)} for f in folders],
-    )
-    return dict(msg, params=params), folders
+    updated: Message = {
+        **params,
+        'rootUri': to_uri(folders[0]),
+        'rootPath': folders[0],
+        'workspaceFolders': [{'uri': to_uri(f), 'name': os.path.basename(f)} for f in folders],
+    }
+    return {**msg, 'params': updated}, folders
 
 
-def read_text(path):
+def read_text(path: str) -> str | None:
     """The file's text as Claude Code reads it (UTF-8, line endings kept), or None when it is not a
     regular file or cannot be read. The open does not wait for a writer: a named pipe at the path
     would block it."""
@@ -114,10 +120,11 @@ def read_text(path):
             os.close(fd)
 
 
-def whole_text_sync(msg):
+def whole_text_sync(msg: Message) -> Message:
     """msg, ty's answer to initialize, with incremental text sync (2) replaced by whole-text sync (1)
     (item 5 of the module docstring)."""
-    caps = (msg.get('result') or {}).get('capabilities') if isinstance(msg.get('result'), dict) else None
+    result = msg.get('result')
+    caps = result.get('capabilities') if isinstance(result, dict) else None
     if not isinstance(caps, dict):
         return msg
     sync = caps.get('textDocumentSync')
@@ -128,58 +135,65 @@ def whole_text_sync(msg):
     return msg
 
 
-def fit_configuration(msg, asked):
+def fit_configuration(msg: Json, asked: dict[RequestId, int]) -> Message | None:
     """The client's answer msg with one entry for each item that ty asked for (item 6 of the module
     docstring), or None when msg needs no change. asked maps the id of each open
     workspace/configuration request to its number of items."""
     if not isinstance(msg, dict) or 'method' in msg:
         return None
-    count, result = asked.pop(msg.get('id'), None), msg.get('result')
+    count, result = asked.pop(cast(RequestId, msg.get('id')), None), msg.get('result')
     if count is None or not isinstance(result, list) or len(result) == count:
         return None
     fill = result[0] if len(result) == 1 else None
     return dict(msg, result=(result + [fill] * count)[:count])
 
 
+@dataclass
+class OpenDocument:
+    language: str | None
+    version: int | None
+    text: str | None
+
+
 class Relay:
-    def __init__(self, server_stdin, folders, client=None):
+    def __init__(self, server_stdin: IO[bytes], folders: list[str], client: IO[bytes] | None = None) -> None:
         self.server_stdin, self.client = server_stdin, client
-        self.asked = {}  # id of each open workspace/configuration request of ty -> its number of items
+        self.asked: dict[RequestId, int] = {}  # workspace/configuration request id -> item count
         self.folders = [os.path.normpath(f) for f in folders]
-        # uri -> [languageId, version, text] of each open document as ty has it; text None = not known
-        self.docs = {}
-        self.unwatched = set()  # folders over MAX_WATCHED
+        self.docs: dict[str, OpenDocument] = {}
+        self.unwatched: set[str] = set()  # folders over MAX_WATCHED
         self.held = False  # whether the last scan kept a path only for an open document; a didClose can end that
         # path -> disk_state entry below the folders, and the coverage, of the last scan
         self.disk, self.coverage = self.scan()
 
-    def send(self, data):
+    def send(self, data: bytes) -> None:
         self.server_stdin.write(data)
         self.server_stdin.flush()
 
-    def forward(self, raw, msg):
+    def forward(self, raw: bytes, msg: Json) -> None:
         """Send to ty the client's frame raw, which holds msg, after the frames that belong before it."""
         for extra in self.before_forward(msg):
             self.send(extra)
         fitted = fit_configuration(msg, self.asked)
         self.send(raw if fitted is None else frame(fitted))
 
-    def before_forward(self, msg):
+    def before_forward(self, msg: Json) -> list[bytes]:
         """Frames to send to ty before forwarding msg."""
         if not isinstance(msg, dict):
             return []
-        method, params = msg.get('method'), msg.get('params') or {}
+        method = msg.get('method')
+        params = cast(DocumentParams, msg.get('params') or {})
         if method == 'textDocument/didOpen':
             doc = params['textDocument']
-            self.docs[doc['uri']] = [doc.get('languageId'), doc.get('version'), doc.get('text')]
+            self.docs[doc['uri']] = OpenDocument(doc.get('languageId'), doc.get('version'), doc.get('text'))
             return self.reopen_then_report(skip=doc['uri']) + self.project_frames(doc['uri'])
         if method == 'textDocument/didChange':
             uri = params['textDocument']['uri']
             doc = self.docs.get(uri)
-            changes = params.get('contentChanges') or []
+            changes = params.get('contentChanges', [])
             if doc is not None:
-                doc[1] = params['textDocument'].get('version')
-                doc[2] = changes[-1].get('text') if changes and 'range' not in changes[-1] else None
+                doc.version = params['textDocument'].get('version')
+                doc.text = changes[-1].get('text') if changes and 'range' not in changes[-1] else None
             return self.reopen_then_report(skip=uri)
         if method == 'textDocument/didClose':
             self.docs.pop(params['textDocument']['uri'], None)
@@ -190,24 +204,26 @@ class Relay:
             return self.reopen_then_report()
         return []
 
-    def reopen_then_report(self, skip=None):
+    def reopen_then_report(self, skip: str | None = None) -> list[bytes]:
         """The reopen frames (item 3), then the watched-file report (item 4). The scan for the report runs
         before the documents are read."""
         report = self.changed_files_frames()
         return self.resync_frames(skip=skip) + report
 
-    def scan(self, folders=None):
+    def scan(self, folders: list[str] | None = None) -> tuple[State, dict[str, bool]]:
         """(state, coverage) of the folders (default: all). state merges what disk_state gives for each
         folder. coverage maps each folder, and each path that disk_state could not read, to whether the
         scan read it (see compared). A folder over MAX_WATCHED is compared from then on by its own
         configuration files only: coverage has the folder as not read and those files as read."""
-        state, coverage, whole = {}, {}, folders is None
-        if whole:
+        state: State = {}
+        coverage: dict[str, bool] = {}
+        whole = folders is None
+        if folders is None:
             folders = self.folders
             self.watch = WATCH([folder for folder in folders if folder not in self.unwatched])
         for folder in folders:
             part, unread = (None, None) if folder in self.unwatched else disk_state(folder, self.watch)
-            if part is None:
+            if part is None or unread is None:
                 if folder not in self.unwatched:
                     self.unwatched.add(folder)
                     self.watch.drop()  # the next scan needs no watches below folder
@@ -232,7 +248,7 @@ class Relay:
             self.watch.done(len(state))
         return state, coverage
 
-    def changed_files_frames(self):
+    def changed_files_frames(self) -> list[bytes]:
         """A workspace/didChangeWatchedFiles notification for the paths that were created, changed or
         deleted since the last scan. A directory counts only when created or deleted, and a path that
         changed between file and directory counts as deleted and created; then the deletions come in a
@@ -254,7 +270,8 @@ class Relay:
             while path not in open_paths:
                 open_paths.add(path)
                 path = os.path.dirname(path)
-        changes, any_switched = [], False
+        changes: list[FileEvent] = []
+        any_switched = False
         for path in sorted(old.keys() | new.keys()):
             before, after = old.get(path), new.get(path)
             switched = before is not None and after is not None and (before == DIR) != (after == DIR)
@@ -282,7 +299,7 @@ class Relay:
             if batch
         ]
 
-    def resync_frames(self, skip=None):
+    def resync_frames(self, skip: str | None = None) -> list[bytes]:
         """didClose and didOpen with the disk text for each open document other than skip whose disk text
         is not ty's."""
         frames = []
@@ -290,9 +307,9 @@ class Relay:
             if uri == skip:
                 continue
             text = read_text(to_path(uri))
-            if text is None or text == doc[2]:
+            if text is None or text == doc.text:
                 continue
-            doc[2] = text
+            doc.text = text
             frames.append(
                 frame({'jsonrpc': '2.0', 'method': 'textDocument/didClose', 'params': {'textDocument': {'uri': uri}}})
             )
@@ -301,13 +318,20 @@ class Relay:
                     {
                         'jsonrpc': '2.0',
                         'method': 'textDocument/didOpen',
-                        'params': {'textDocument': {'uri': uri, 'languageId': doc[0], 'version': doc[1], 'text': text}},
+                        'params': {
+                            'textDocument': {
+                                'uri': uri,
+                                'languageId': doc.language,
+                                'version': doc.version,
+                                'text': text,
+                            }
+                        },
                     }
                 )
             )
         return frames
 
-    def project_frames(self, uri):
+    def project_frames(self, uri: str) -> list[bytes]:
         """A folder addition for a file whose nearest ty project is not a workspace folder yet."""
         project = project_for_file(to_path(uri))
         if project is None or project in self.folders:

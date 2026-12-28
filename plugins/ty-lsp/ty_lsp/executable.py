@@ -8,14 +8,16 @@ cannot be read, or the copy cannot be written, does not match the binary after c
 executable, the .venv binary itself runs.
 """
 
+import contextlib
 import hashlib
 import os
 import shutil
+from collections.abc import Mapping, Sequence
 
 
-def find_ty(folders, cwd, env):
+def find_ty(folders: Sequence[str], cwd: str, env: Mapping[str, str]) -> str | None:
     explicit = env.get('TY_LSP_BIN')
-    if explicit:
+    if explicit not in (None, ''):
         return explicit
     for root in (*folders, cwd):
         local = os.path.join(root, '.venv', 'bin', 'ty')
@@ -24,27 +26,28 @@ def find_ty(folders, cwd, env):
     return shutil.which('ty', path=env.get('PATH'))
 
 
-def sha256_of(path):
+def sha256_of(path: str) -> str:
     with open(path, 'rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def has_digest(path, digest):
+def has_digest(path: str, digest: str) -> bool:
     try:
         return sha256_of(path) == digest
     except OSError:
         return False
 
 
-def outside_venv(ty, env):
+def outside_venv(ty: str, env: Mapping[str, str]) -> str:
     """A copy of ty in the cache directory, named after the SHA-256 of its bytes, or ty itself when
     ty cannot be read, or when the copy cannot be written, does not match ty, or is not executable."""
     try:
         digest = sha256_of(ty)
     except OSError:
         return ty
+    base = env.get('XDG_CACHE_HOME')
     cache = os.path.join(
-        env.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache'), 'ty-lsp', digest[:16]
+        base if base not in (None, '') else os.path.join(os.path.expanduser('~'), '.cache'), 'ty-lsp', digest[:16]
     )
     copy = os.path.join(cache, 'ty')
     if not has_digest(copy, digest):
@@ -57,10 +60,8 @@ def outside_venv(ty, env):
                 raise OSError(f'{tmp} does not match the hash of {ty}')
             os.replace(tmp, copy)
         except OSError:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp)
-            except OSError:
-                pass
             return ty
     # access(X_OK) also fails for a file on a noexec mount, where the copy would not start.
     return copy if os.access(copy, os.X_OK) else ty

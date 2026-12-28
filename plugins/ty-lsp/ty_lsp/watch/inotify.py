@@ -3,6 +3,7 @@ import errno
 import os
 import struct
 import weakref
+from typing import override
 
 from ty_lsp.scan import scanned
 from ty_lsp.watch.common import Watch, local_filesystems
@@ -18,28 +19,32 @@ class Inotify(Watch):
 
     full = False  # the user has no inotify watches left
 
-    def start(self, folders):
+    @override
+    def start(self, folders: list[str]) -> bool:
         if self.full or not local_filesystems(folders, linux_mounts):
             return False
         self.libc = ctypes.CDLL(None, use_errno=True)
-        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.fd: int = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         if self.fd < 0:
             return False
         self.close = weakref.finalize(self, os.close, self.fd)
         return True
 
-    def add(self, directory):
+    @override
+    def add(self, directory: str) -> None:
         if self.sure and self.libc.inotify_add_watch(self.fd, os.fsencode(directory), IN_CHANGES | IN_ONLYDIR) < 0:
             Inotify.full = ctypes.get_errno() == errno.ENOSPC
             self.drop()
 
-    def drop(self):
+    @override
+    def drop(self) -> None:
         """Give the watches back too."""
         if self.sure:
             self.sure = False
             self.close()
 
-    def event(self):
+    @override
+    def event(self) -> bool:
         """Whether an event came for a path that a scan compares, or for a watched directory itself, or because the
         kernel dropped events."""
         try:

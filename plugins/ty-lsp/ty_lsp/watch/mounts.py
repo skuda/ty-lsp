@@ -16,7 +16,7 @@ class Mount(ctypes.Structure):
     ]
 
 
-def linux_mounts(mountinfo='/proc/self/mountinfo'):
+def linux_mounts(mountinfo: str = '/proc/self/mountinfo') -> dict[bytes, bytes]:
     """Mount point -> filesystem type. A later mount on the same point hides the earlier one."""
     points = {}
     with open(mountinfo, 'rb') as f:
@@ -27,7 +27,7 @@ def linux_mounts(mountinfo='/proc/self/mountinfo'):
     return points
 
 
-def mac_mounts():
+def mac_mounts() -> dict[bytes, bytes]:
     """The same for macOS. Empty when macOS does not give the complete list."""
     libc = ctypes.CDLL(None)
     getfsstat = getattr(libc, 'getfsstat$INODE64', None) or libc.getfsstat  # the first name is for x86_64

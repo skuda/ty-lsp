@@ -1,15 +1,25 @@
 import os
 import stat
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Literal
 
 from ty_lsp.projects import SKIP_DIRS
+
+if TYPE_CHECKING:
+    from ty_lsp.watch.common import Watch
+
+type FileKey = tuple[int, int, int, int, int]
+type Fingerprint = FileKey | tuple[int, int, int]
+type State = dict[str, Literal['dir'] | FileKey]
+type Snapshot = tuple[State, list[str]]
 
 MAX_WATCHED = 50000
 WATCHED_SUFFIXES = ('.py', '.pyi')
 WATCHED_NAMES = ('pyproject.toml', 'ty.toml')
-DIR = 'dir'  # the disk_state value of a directory
+DIR: Literal['dir'] = 'dir'  # the disk_state value of a directory
 
 
-def utf8(name):
+def utf8(name: str) -> bool:
     try:
         name.encode('utf-8')
         return True
@@ -17,22 +27,22 @@ def utf8(name):
         return False
 
 
-def skipped(name):
+def skipped(name: str) -> bool:
     """Whether the comparison of files on disk skips a directory or file with this name."""
     return name.startswith('.') or name in SKIP_DIRS or not utf8(name)
 
 
-def compared_name(name):
+def compared_name(name: str) -> bool:
     """Whether the comparison reads a file with this name, when it is not skipped."""
     return name.endswith(WATCHED_SUFFIXES) or name in WATCHED_NAMES
 
 
-def scanned(name, directory):
+def scanned(name: str, directory: int) -> bool:
     """Whether the comparison reads a file, or a directory, with this name."""
     return not skipped(name) and bool(directory or compared_name(name))
 
 
-def file_key(st):
+def file_key(st: os.stat_result) -> FileKey | None:
     """The fingerprint of a regular file, None for another kind (a named pipe, a device). The scan lists
     a configuration file of another kind as unread, so it keeps its previous state and is not reported:
     a report of a configuration file makes ty load its configuration again (from a review's reading of
@@ -45,13 +55,14 @@ def file_key(st):
     return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_mode, st.st_ctime_ns)
 
 
-def fingerprint(st):
+def fingerprint(st: os.stat_result) -> Fingerprint:
     """What Watch compares of a path that it looks at itself: the file_key of a regular file, else its device,
     inode and type."""
-    return file_key(st) or (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode))
+    key = file_key(st)
+    return key if key is not None else (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode))
 
 
-def look(path):
+def look(path: str | bytes) -> Fingerprint | int | None:
     """The fingerprint of path now, or the error number when it cannot be looked up."""
     try:
         return fingerprint(os.stat(path))
@@ -59,7 +70,7 @@ def look(path):
         return error.errno
 
 
-def disk_state(folder, watch):
+def disk_state(folder: str, watch: 'Watch') -> Snapshot | tuple[None, None]:
     """(state, unread) of folder and below. state maps the path of folder and of each directory below it
     to DIR, and the path of each Python file and ty configuration file below it that is a regular file
     to its file_key. unread lists the paths that could not be read for a reason other than being gone,
@@ -67,7 +78,9 @@ def disk_state(folder, watch):
     more than MAX_WATCHED entries below folder. A name that is not UTF-8 is skipped: ty 0.0.107 stops on a
     file URI that does not decode to UTF-8. watch is the Watch of this scan."""
     folder = os.path.normpath(folder)
-    state, unread, stack, seen = {}, [], [folder], 0
+    state: State = {}
+    unread: list[str] = []
+    stack, seen = [folder], 0
     while stack:
         d = stack.pop()
         try:
@@ -117,13 +130,14 @@ def disk_state(folder, watch):
     return state, unread
 
 
-def config_paths(folder):
+def config_paths(folder: str) -> list[str]:
     return [os.path.join(os.path.normpath(folder), name) for name in WATCHED_NAMES]
 
 
-def config_state(folder):
+def config_state(folder: str) -> Snapshot:
     """(state, unread) as disk_state gives them, for the ty configuration files directly in folder."""
-    state, unread = {}, []
+    state: State = {}
+    unread: list[str] = []
     for path in config_paths(folder):
         try:
             key = file_key(os.stat(path))
@@ -138,7 +152,7 @@ def config_state(folder):
     return state, unread
 
 
-def compared(path, coverage):
+def compared(path: str, coverage: Mapping[str, bool]) -> bool:
     """Whether a scan with this coverage (Relay.scan) compares path: the nearest of path and its
     ancestors that is in coverage was read, and no name below that one is skipped."""
     while path not in coverage:
