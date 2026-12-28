@@ -371,6 +371,16 @@ class Inotify(Watch):
         return len(data) > EVENTS_SIZE - 272  # more events can wait: one has 16 bytes and a name of up to 256
 
 
+def end_stream(services, stream, queue, _callback):
+    """End an FSEvents stream. macOS can still run the callback after Invalidate, and Python must not free it then or
+    end the process. So this waits until the queue has run what it had, with an empty job: free(NULL)."""
+    libc = ctypes.CDLL(None)
+    services.FSEventStreamStop(stream)
+    services.FSEventStreamInvalidate(stream)
+    libc.dispatch_sync_f(queue, None, libc.free)
+    services.FSEventStreamRelease(stream)
+
+
 class Stream:
     """The FSEvents stream of macOS for the folders. count grows with each event for a path that a scan compares.
 
@@ -398,29 +408,27 @@ class Stream:
                              self.services.FSEventStreamCreate)
         text.restype, text.argtypes = pointer, [pointer, ctypes.c_char_p]
         array.restype, array.argtypes = pointer, [pointer, pointer, ctypes.c_long, pointer]
-        self.kind = ctypes.CFUNCTYPE(None, pointer, pointer, ctypes.c_size_t, ctypes.POINTER(ctypes.c_char_p),
-                                     ctypes.POINTER(ctypes.c_uint32), pointer)
-        make.restype, make.argtypes = pointer, [pointer, self.kind, pointer, pointer, ctypes.c_uint64, ctypes.c_double,
+        kind = ctypes.CFUNCTYPE(None, pointer, pointer, ctypes.c_size_t, ctypes.POINTER(ctypes.c_char_p),
+                                ctypes.POINTER(ctypes.c_uint32), pointer)
+        make.restype, make.argtypes = pointer, [pointer, kind, pointer, pointer, ctypes.c_uint64, ctypes.c_double,
                                                 ctypes.c_uint32]
-        queue = ctypes.CDLL(None).dispatch_queue_create
-        queue.restype, queue.argtypes = pointer, [ctypes.c_char_p, pointer]
-        self.callback = self.kind(lambda _stream, _info, size, paths, flags, _ids: self.events(
+        new_queue = ctypes.CDLL(None).dispatch_queue_create
+        new_queue.restype, new_queue.argtypes = pointer, [ctypes.c_char_p, pointer]
+        callback = kind(lambda _stream, _info, size, paths, flags, _ids: self.events(
             [(paths[i], flags[i]) for i in range(size)]))
         texts = [text(None, path) for path in [*self.roots, self.home]]
         callbacks = ctypes.addressof(ctypes.c_byte.in_dll(foundation, 'kCFTypeArrayCallBacks'))
         paths = array(None, (pointer * len(texts))(*texts), len(texts), callbacks)
-        self.ref = pointer(make(None, self.callback, None, paths, FS_SINCE_NOW, 0.0, FS_STREAM))
+        self.ref = pointer(make(None, callback, None, paths, FS_SINCE_NOW, 0.0, FS_STREAM))
         if not self.ref:
             raise OSError('FSEventStreamCreate')
-        self.services.FSEventStreamSetDispatchQueue(self.ref, pointer(queue(b'ty-lsp', None)))
+        queue = pointer(new_queue(b'ty-lsp', None))
+        self.services.FSEventStreamSetDispatchQueue(self.ref, queue)
+        self.close = weakref.finalize(self, end_stream, self.services, self.ref, queue, callback)
         self.services.FSEventStreamStart.restype = ctypes.c_bool
         if not self.services.FSEventStreamStart(self.ref):
             self.close()
             raise OSError('FSEventStreamStart')
-
-    def close(self):
-        for call in ('Stop', 'Invalidate', 'Release'):
-            getattr(self.services, 'FSEventStream' + call)(self.ref)
 
     def flush(self, call):
         getattr(self.services, 'FSEventStreamFlush' + call)(self.ref)

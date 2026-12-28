@@ -3,6 +3,7 @@
 import ctypes
 import errno
 import fcntl
+import gc
 import io
 import json
 import os
@@ -467,6 +468,7 @@ class TestChangedFiles(ChangedFiles):
         os.chmod(self.p('pkg'), 0o755)
         self.assertEqual(self.request(), [])
 
+    @unittest.skipIf(sys.platform == 'darwin', 'APFS refuses the name')
     def test_a_name_that_is_not_utf8_is_skipped_and_its_siblings_are_reported(self):
         os.close(os.open(os.path.join(os.fsencode(self.p('pkg')), b'bad\xff.py'), os.O_CREAT | os.O_WRONLY))
         write(self.p('pkg', 'edit.py'), 'a = 22\n')
@@ -937,8 +939,7 @@ class TestFSEvents(ChangedFiles):
         self.groups, self.late, self.streams, self.marker_comes = [], [], [], True
         self.addCleanup(setattr, srv.FSEvents, 'stream', None)
         for owner, name, value in ((srv, 'WATCH', srv.FSEvents), (srv, 'local_filesystems', lambda folders: True),
-                                   (srv.Stream, 'create', lambda stream: self.streams.append(stream)),
-                                   (srv.Stream, 'close', lambda stream: self.streams.remove(stream)),
+                                   (srv.Stream, 'create', lambda stream: self.create(stream)),
                                    (srv.Stream, 'flush', lambda stream, call: self.flush(stream, call)),
                                    (srv, 'MARKER_SECS', 0.01)):
             self.enterContext(unittest.mock.patch.object(owner, name, value))
@@ -946,6 +947,10 @@ class TestFSEvents(ChangedFiles):
         self.enterContext(unittest.mock.patch.object(srv.tempfile, 'gettempdir', lambda: self.home))
         super().setUp()
         self.request()
+
+    def create(self, stream):
+        self.streams.append(stream)
+        stream.close = lambda: self.streams.remove(stream)
 
     def flush(self, stream, call):
         if call == 'Sync':
@@ -1057,6 +1062,25 @@ class TestFSEvents(ChangedFiles):
             self.relay = srv.Relay(None, [self.root])
             self.assertEqual(self.scans([]), 1)
             self.assertEqual(self.scans([]), 1)
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'FSEvents is of macOS')
+class TestStream(ChangedFiles):
+    def test_a_stream_can_end_while_events_come(self):
+        for i in range(60):  # a callback that Python has freed stops the process
+            stream = srv.Stream([self.root])
+            for j in range(20):
+                write(self.p('pkg', f'm{j}.py'), f'a = {i}\n')
+            stream.close()
+            del stream
+            gc.collect()
+
+    def test_the_process_can_end_with_a_stream(self):
+        code = ("import sys, support; srv = support.load('ty-lsp-server'); s = srv.Stream(sys.argv[1:])\n"
+                "for i in range(200): open(f'{sys.argv[1]}/m{i}.py', 'w').close()")
+        for _ in range(5):
+            done = subprocess.run([sys.executable, '-c', code, self.root], cwd=os.path.dirname(BIN))
+            self.assertEqual(done.returncode, 0)
 
 
 class TestLocalFilesystems(Tree):
