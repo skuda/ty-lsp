@@ -11,6 +11,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7 # as exclude-newer in pyproject.toml; uv refuses a newer release
     groups:
       tools:
         patterns: ["*"]

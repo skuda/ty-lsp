@@ -1,7 +1,8 @@
 name: nightly
 
-# A new release of ty can change what the relay depends on. test.yml uses the version of uv.lock, so this run uses the
-# newest one. GitHub sends a mail when a scheduled run fails.
+# A new release of ty can change what the relay depends on. test.yml uses the version of uv.lock, so the job newest-ty
+# uses the newest one. GitHub turns the schedule off after 60 days without a change in the repository. To turn it on
+# again: gh workflow enable nightly.yml
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -28,7 +29,7 @@ jobs:
           python-version: "3.12"
       - name: Install the newest ty
         run: |
-          uv tool install ty
+          uv tool install ty@latest
           echo "TY_LSP_TEST_BIN=$(uv tool dir --bin)/ty" >> "$GITHUB_ENV"
       - name: Unit tests
         run: uv run --locked python -m unittest discover -s tests -v

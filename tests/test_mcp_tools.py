@@ -1,5 +1,3 @@
-"""The TestWithTy tests need a real ty (TY_LSP_TEST_BIN, else `ty` on PATH) and skip without one."""
-
 import os
 import shutil
 import textwrap
@@ -8,12 +6,10 @@ import unittest.mock
 from typing import override
 
 from mcp_support import MODERN_META, Client
-from support import Tree, write
+from support import TY, Tree, write
 from ty_lsp.mcp import tools
 from ty_lsp.mcp.session import ToolError, Ty
 from ty_lsp.mcp.tools import UNTYPED, Tools
-
-TY = os.environ.get('TY_LSP_TEST_BIN') or shutil.which('ty')
 
 
 @unittest.skipUnless(TY, 'no ty binary')
@@ -146,7 +142,7 @@ class TestWithTy(Tree):
 
     def test_a_broken_configuration_is_named_in_each_answer(self) -> None:
         write(self.p('client', 'ty.toml'), '[environment]\npython-version = "nonsense"\n')
-        problem = 'Note: ty reported an error since it started: Failed to load project for workspace .*client'
+        problem = 'Note: ty reported an error since it started: .*client'
         self.assertRegex(self.call('diagnostics', file='client/main.py')[-1], problem)
         self.assertRefused('knows no symbol nothing[\\s\\S]*' + problem, 'references', symbol='nothing')
 

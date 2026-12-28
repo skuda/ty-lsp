@@ -327,5 +327,5 @@ error, so two programs in `checks/` look for one:
 - `python3 checks/faults.py` puts the small faults of `checks/faults.diff` into the code, one at a time, and
   checks that a test fails for each of them.
 
-Each push runs these checks with the ty of `uv.lock`. Each night, the tests run with the newest ty, and the random
-test runs 600 rounds on Linux and on macOS.
+Each pull request and each push to `main` runs these tests and checks with the versions in `uv.lock`. Each night,
+the tests run with the newest ty, and the random test runs 600 rounds, on Linux and on macOS.
