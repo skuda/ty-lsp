@@ -4,10 +4,12 @@ unnecessary, and the other scans before each request. Both must send the same me
     python3 checks/random_changes.py [--rounds 60] [--seed N]
 
 Each round makes a new project and has its own seed. A difference is printed with the seed of its round, and
-`--rounds 1 --seed N` makes the same changes again."""
+`--rounds 1 --seed N` makes the same changes again.
+
+The README names the changes on macOS that an answer can miss for a time. The program makes no hard links there, because
+the deletion of such a file is one of them. An event that comes late is another one, and would show as a difference."""
 
 import argparse
-import collections
 import io
 import os
 import random
@@ -21,14 +23,15 @@ from typing import override
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'plugins', 'ty-lsp'))
 
 from ty_lsp import relay
-from ty_lsp.files import read_text, scanned, skipped
+from ty_lsp.files import compared, read_text, scanned
 from ty_lsp.messages import Message, Object
 from ty_lsp.relay import Relay
 from ty_lsp.scan import State
 from ty_lsp.uris import to_uri
-from ty_lsp.watch import WATCH, fsevents
+from ty_lsp.watch import fsevents
 from ty_lsp.watch.common import Watch
 
+HARD_LINKS = sys.platform != 'darwin'
 STEPS = 40  # requests in a round
 NAMES = ('a.py', 'b.pyi', 'c.txt', '__pycache__', '.hidden', 'pyproject.toml', 'ty.toml', 'd1', 'd2', 'e.py.tmp')
 CHANGES = {  # how often each kind comes, compared with the others
@@ -57,17 +60,6 @@ class Difference(Exception):
     """The two relays sent different messages."""
 
 
-class Counting(Relay):
-    """A relay that counts its scans."""
-
-    scans = 0
-
-    @override
-    def scan(self) -> tuple[State, dict[str, bool]]:
-        self.scans += 1
-        return super().scan()
-
-
 class Scanning(Relay):
     """A relay that uses no events."""
 
@@ -82,7 +74,7 @@ class Disk:
 
     def __init__(self, top: str, rnd: random.Random) -> None:
         self.top, self.rnd = top, rnd
-        self.root, self.outside = os.path.join(top, 'project'), os.path.join(top, 'outside')
+        self.root, self.outside, self.away = (os.path.join(top, name) for name in ('project', 'outside', 'away'))
         self.targets = [os.path.join(self.outside, name) for name in ('now.py', 'later.py')]
         package = os.path.join(self.root, 'package')
         os.makedirs(os.path.join(package, 'sub'))
@@ -92,7 +84,8 @@ class Disk:
             self.write(os.path.join(package, name))
         self.write(self.targets[0])
         os.symlink(self.targets[0], os.path.join(package, 'link.py'))
-        os.link(self.targets[0], os.path.join(package, 'hard.py'))
+        if HARD_LINKS:
+            os.link(self.targets[0], os.path.join(package, 'hard.py'))
 
     def write(self, path: str, text: str | None = None) -> None:
         with open(path, 'w') as f:
@@ -108,104 +101,102 @@ class Disk:
     def files(self) -> list[str]:
         return [os.path.join(directory, name) for directory, _, names in os.walk(self.top) for name in names]
 
-    def change(self) -> str:
-        """Make one change and return a description, which starts with its kind. An OSError means that the system
-        refused the change."""
+    def change(self) -> tuple[str, str]:
+        """Make one change and return its kind and its paths. An OSError means that the system refused the change."""
+        if os.path.exists(self.away):
+            os.rename(self.away, self.root)
+            return 'move-project', 'back'
         (kind,) = self.rnd.choices(list(CHANGES), list(CHANGES.values()))
         file, directories = self.pick(self.files()), self.directories()
         inner = self.pick([d for d in directories if d not in (self.root, self.outside)])
         new = os.path.join(self.pick(directories), self.rnd.choice(NAMES))
         moved = os.path.join(self.outside, f'moved{self.rnd.randrange(3)}')
+        what = file
         match kind:
             case 'write':
                 self.write(new)
-                return f'write {new}'
+                what = new
             case 'append':
                 with open(file, 'a') as f:
                     f.write('x = 1\n')
             case 'mkdir':
                 os.mkdir(new)
-                return f'mkdir {new}'
+                what = new
             case 'rmtree':
-                shutil.rmtree(inner)
-                return f'rmtree {inner}'
+                shutil.rmtree(inner, ignore_errors=True)  # it can delete a part and then meet a closed directory
+                what = inner
             case 'unlink':
                 os.unlink(file)
             case 'rename':
                 os.rename(file, new)
-                return f'rename {file} to {new}'
+                what = f'{file} to {new}'
             case 'move-out':
                 os.rename(inner, moved)
-                return f'move-out {inner} to {moved}'
+                what = f'{inner} to {moved}'
             case 'move-in':
                 os.rename(moved, new)
-                return f'move-in {moved} to {new}'
+                what = f'{moved} to {new}'
             case 'symlink':
                 target = self.rnd.choice([file, *self.targets])
                 os.symlink(target, new)
-                return f'symlink {new} to {target}'
+                what = f'{new} to {target}'
             case 'symlink-directory':
                 os.symlink(self.outside, new)
-                return f'symlink-directory {new} to {self.outside}'
+                what = f'{new} to {self.outside}'
             case 'hard-link':
-                if not self.is_compared(new):  # a write through a link that no scan reads has no event: a known limit
+                # A write through a link that no scan reads has no event: a known limit.
+                if not HARD_LINKS or not self.is_compared(new):
                     raise FileNotFoundError
                 os.link(file, new)
-                return f'hard-link {new} to {file}'
+                what = f'{new} to {file}'
             case 'chmod':
                 mode = self.rnd.choice([0o600, 0o644, 0])
                 os.chmod(file, mode)
-                return f'chmod {file} to {mode:o}'
+                what = f'{file} to {mode:o}'
             case 'chmod-directory':
                 directory, mode = self.rnd.choice([self.root, inner]), self.rnd.choice([0o700, 0o755, 0o755, 0])
                 os.chmod(directory, mode)
-                return f'chmod-directory {directory} to {mode:o}'
+                what = f'{directory} to {mode:o}'
             case 'write-target':
-                target = self.rnd.choice(self.targets)
-                self.write(target)
-                return f'write-target {target}'
+                what = self.rnd.choice(self.targets)
+                self.write(what)
             case 'touch':
                 os.utime(file)
             case 'replace':
                 self.write(new + '.123')
                 os.replace(new + '.123', new)
-                return f'replace {new}'
+                what = new
+            case 'move-project':
+                os.rename(self.root, self.away)
+                what = 'away'
+                if self.rnd.random() < 0.8:
+                    os.rename(self.away, self.root)
+                    what = 'away and back'
             case _:
-                away, back = os.path.join(self.top, 'away'), self.rnd.random() < 0.8
-                os.rename(self.root, away)
-                if back:
-                    os.rename(away, self.root)
-                return f'move-project back={back}'
-        return f'{kind} {file}'
+                raise ValueError(kind)
+        return kind, what
 
     def is_compared(self, path: str) -> bool:
         """Whether a scan of the project reads this file."""
-        *above, name = os.path.relpath(path, self.root).split(os.sep)
-        return scanned(name, 0) and not any(skipped(part) for part in above)
-
-    def allow_all(self) -> None:
-        """Make all directories readable, so that they can be deleted."""
-        for directory, names, _ in os.walk(self.top):
-            for name in names:
-                path = os.path.join(directory, name)
-                if not os.path.islink(path):
-                    os.chmod(path, 0o755)
+        above, name = os.path.split(path)
+        return compared(above, {self.root: True}) and scanned(name, 0)
 
 
 class Round:
     def __init__(self, top: str, seed: int) -> None:
         self.rnd = random.Random(seed)
         self.disk = Disk(top, self.rnd)
-        self.events, self.scanning = Counting(io.BytesIO(), [self.disk.root]), Scanning(io.BytesIO(), [self.disk.root])
+        self.events, self.scanning = Relay(io.BytesIO(), [self.disk.root]), Scanning(io.BytesIO(), [self.disk.root])
         self.opened: list[str] = []
         self.done: list[str] = []  # since the last request
-        self.left_out = 0
+        self.requests = self.left_out = 0
 
     def compare(self, what: str, call: Callable[[Relay], list[bytes]]) -> None:
         with_events, with_scans = call(self.events), call(self.scanning)
+        self.done.append(what)
         if with_events != with_scans:
-            lines = [what, *self.done, f'with events: {with_events}', f'with scans: {with_scans}']
-            raise Difference('\n  '.join(lines).replace(self.disk.top, ''))
+            lines = [*self.done, f'with events: {with_events}', f'with scans: {with_scans}']
+            raise Difference('\n  '.join(['', *lines]).replace(self.disk.top, ''))
 
     def message(self) -> None:
         """Send a message about a document."""
@@ -221,6 +212,7 @@ class Round:
         elif kind == 'close' and self.opened:
             self.both('textDocument/didClose', {'uri': self.opened.pop()})
         elif kind == 'project':
+            # As if the changes came after the scan that a didOpen runs first.
             uri = to_uri(os.path.join(self.disk.pick(self.disk.directories()), 'p.py'))
             self.compare(f'project of {uri}', lambda relay: relay.project_frames(uri))
 
@@ -230,35 +222,28 @@ class Round:
             lambda relay: relay.before_forward({'method': method, 'params': {'textDocument': document}}),
         )
 
-    def step(self, done: collections.Counter[str]) -> None:
+    def request(self) -> None:
+        """Send a request. Each scan makes a new watch."""
+        before = self.events.watch, self.scanning.watch
+        self.compare('request', lambda relay: relay.before_forward(REQUEST))
+        if self.scanning.watch is before[1]:
+            raise Difference('the relay without events did not scan')
+        self.requests += 1
+        self.left_out += self.events.watch is before[0]
+        self.done.clear()
+
+    def step(self) -> None:
+        """Make some changes and send a request."""
         for _ in range(self.rnd.choice([0, 0, 1, 1, 1, 2, 4])):
             if self.rnd.random() < 0.15:
                 self.message()
                 continue
             try:
-                change = self.disk.change()
+                kind, what = self.disk.change()
             except OSError:
                 continue
-            self.done.append(change)
-            done[change.split()[0]] += 1
-        before = self.events.scans
-        self.compare('request', lambda relay: relay.before_forward(REQUEST))
-        self.left_out += self.events.scans == before
-        self.done.clear()
-
-
-def run_round(seed: int, done: collections.Counter[str]) -> tuple[int, str | None]:
-    """The number of requests without a scan, and the difference that ended the round."""
-    with tempfile.TemporaryDirectory() as top:
-        current = Round(os.path.realpath(top), seed)
-        try:
-            for _ in range(STEPS):
-                current.step(done)
-        except Difference as difference:
-            return current.left_out, str(difference)
-        finally:
-            current.disk.allow_all()
-        return current.left_out, None
+            self.done.append(f'{kind} {what}')
+        self.request()
 
 
 def main() -> int:
@@ -266,25 +251,28 @@ def main() -> int:
     parser.add_argument('--rounds', type=int, default=60)
     parser.add_argument('--seed', type=int, default=random.randrange(10**6))
     options = parser.parse_args()
-    if WATCH is Watch:
-        sys.exit('the relay uses no events on this system')
-    done: collections.Counter[str] = collections.Counter()
-    differences = left_out = 0
+    requests = left_out = differences = 0
+    print(f'{options.rounds} rounds, seeds from {options.seed}', flush=True)
     # Use the events also in these small projects, and on a busy Mac.
     with unittest.mock.patch.multiple(fsevents, MIN_PATHS=0, MARKER_SECS=5):
         for seed in range(options.seed, options.seed + options.rounds):
-            without_scan, difference = run_round(seed, done)
-            left_out += without_scan
-            if difference is not None:
-                differences += 1
-                print(f'DIFFERENT seed {seed}: {difference}\n', flush=True)
-    requests = options.rounds * STEPS
-    print(f'seeds from {options.seed}, {options.rounds} rounds, changes: {dict(sorted(done.items()))}')
+            with tempfile.TemporaryDirectory() as top:
+                current = Round(os.path.realpath(top), seed)
+                try:
+                    for _ in range(STEPS):
+                        current.step()
+                except Difference as difference:
+                    differences += 1
+                    print(f'DIFFERENT seed {seed}: {difference}\n', flush=True)
+            requests += current.requests
+            left_out += current.left_out
     print(f'{left_out} of {requests} requests without a scan, {differences} rounds with a difference')
-    if left_out < requests / 4:  # then the two relays did the same work, and the comparison shows nothing
+    if differences:
+        return 1
+    if left_out <= requests / 4:  # then the two relays did the same work, and the comparison shows nothing
         print('too few: the relay did not use the events')
         return 1
-    return bool(differences)
+    return 0
 
 
 if __name__ == '__main__':
