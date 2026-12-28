@@ -381,6 +381,12 @@ class ChangedFiles(Tree):
         return [(os.path.relpath(srv.to_path(c['uri']), self.root), c['type'])
                 for b in bodies if b['method'] == 'workspace/didChangeWatchedFiles' for c in b['params']['changes']]
 
+    def scans(self, report):
+        """The number of folders that the next request compares, after a check that it reports report."""
+        with unittest.mock.patch.object(srv, 'disk_state', wraps=srv.disk_state) as scan:
+            self.assertEqual(self.watched(self.request()), report)
+        return scan.call_count
+
 
 class TestChangedFiles(ChangedFiles):
     def test_unchanged_tree_sends_nothing(self):
@@ -649,9 +655,12 @@ class TestChangedFilesWithoutInotify(TestChangedFiles):
         self.assertFalse(self.relay.watch.sure)
 
 
-@unittest.skipUnless(sys.platform == 'linux', 'inotify is of Linux')
+inotify_only = unittest.skipUnless(sys.platform == 'linux', 'inotify is of Linux')
+
+
+@unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'other systems always compare')
 class TestWatch(ChangedFiles):
-    """What the relay reports when inotify says if a comparison is necessary."""
+    """What the relay reports when the system says if a comparison is necessary."""
 
     def setUp(self):
         super().setUp()
@@ -659,12 +668,6 @@ class TestWatch(ChangedFiles):
             self.skipTest('the temporary directory is on a filesystem without a watch')
         self.request()
         self.assertTrue(self.relay.watch.sure)
-
-    def scans(self, report):
-        """The number of folders that the next request compares, after a check that it reports report."""
-        with unittest.mock.patch.object(srv, 'disk_state', wraps=srv.disk_state) as scan:
-            self.assertEqual(self.watched(self.request()), report)
-        return scan.call_count
 
     def test_only_a_change_that_the_comparison_reads_starts_one(self):
         self.assertEqual(self.scans([]), 0)
@@ -752,11 +755,13 @@ class TestWatch(ChangedFiles):
         self.bodies(self.did_close(self.p('pkg', 'edit.py')))
         self.assertEqual(self.scans([]), 0)
 
+    @inotify_only
     def test_dropped_events_start_a_comparison(self):
         with unittest.mock.patch.object(srv.os, 'read', return_value=struct.pack('iIII', -1, 0x4000, 0, 0)):
             self.assertEqual(self.scans([]), 1)  # IN_Q_OVERFLOW
         self.assertEqual(self.scans([]), 0)
 
+    @inotify_only
     def test_events_that_do_not_matter_and_do_not_end_do_not_hold_a_request(self):
         event = struct.pack('iIII16s', 1, 0x2, 0, 16, b'some.log')
         with unittest.mock.patch.object(srv.os, 'read', return_value=event):
@@ -884,6 +889,7 @@ class TestWatch(ChangedFiles):
         libc = unittest.mock.Mock(inotify_init1=real.inotify_init1, inotify_add_watch=add)
         return unittest.mock.patch.object(srv.ctypes, 'CDLL', return_value=libc)
 
+    @inotify_only
     def test_each_request_compares_until_each_directory_has_a_watch(self):
         with self.refuse_watches(errno.EACCES):
             write(self.p('pkg', 'edit.py'), 'a = 22\n')
@@ -892,8 +898,9 @@ class TestWatch(ChangedFiles):
         self.assertEqual(self.scans([]), 1)
         self.assertEqual(self.scans([]), 0)
 
+    @inotify_only
     def test_without_watches_left_each_request_compares(self):
-        self.addCleanup(setattr, srv.Watch, 'full', False)
+        self.addCleanup(setattr, srv.Inotify, 'full', False)
         with self.refuse_watches(errno.ENOSPC):
             write(self.p('pkg', 'edit.py'), 'a = 22\n')
             self.assertEqual(self.scans([('pkg/edit.py', 2)]), 1)
@@ -907,7 +914,8 @@ class TestWatch(ChangedFiles):
             for i in range(8):
                 write(self.p('many', f'm{i}.py'))
             self.request()
-            self.assertRaises(OSError, os.fstat, self.relay.watch.fd)
+            if sys.platform == 'linux':
+                self.assertRaises(OSError, os.fstat, self.relay.watch.fd)
             self.request()
             write(self.p('many', 'm1.py'), 'a = 22\n')
             self.assertFalse(self.relay.watch.changed())
@@ -919,6 +927,136 @@ class TestWatch(ChangedFiles):
             self.assertFalse(self.relay.watch.changed())
             write(target, TY_TABLE)
             self.assertEqual(self.watched(self.request()), [('pyproject.toml', 2)])
+
+
+class TestFSEvents(ChangedFiles):
+    """The macOS part with a stand-in for macOS. Each marker gets the next group of the events that event() made, and
+    its own event when marker_comes is true. The last flush gives the events in late."""
+
+    def setUp(self):
+        self.groups, self.late, self.streams, self.marker_comes = [], [], [], True
+        self.addCleanup(setattr, srv.FSEvents, 'stream', None)
+        for owner, name, value in ((srv, 'WATCH', srv.FSEvents), (srv, 'local_filesystems', lambda folders: True),
+                                   (srv.Stream, 'create', lambda stream: self.streams.append(stream)),
+                                   (srv.Stream, 'close', lambda stream: self.streams.remove(stream)),
+                                   (srv.Stream, 'flush', lambda stream, call: self.flush(stream, call)),
+                                   (srv, 'MARKER_SECS', 0.01)):
+            self.enterContext(unittest.mock.patch.object(owner, name, value))
+        self.home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(unittest.mock.patch.object(srv.tempfile, 'gettempdir', lambda: self.home))
+        super().setUp()
+        self.request()
+
+    def flush(self, stream, call):
+        if call == 'Sync':
+            events, self.late = self.late, []
+        else:
+            events = self.groups.pop(0) if self.groups else []
+            if self.marker_comes:
+                events += [(os.path.join(stream.home, os.fsencode(name)), srv.FS_FILE)
+                           for name in os.listdir(stream.home)]
+        stream.events(events)
+
+    def event(self, *path, flags=srv.FS_FILE, group=0):
+        while len(self.groups) <= group:
+            self.groups.append([])
+        self.groups[group].append((os.fsencode(os.path.normpath(self.p(*path))), flags))
+
+    def test_only_an_event_for_a_compared_path_starts_a_comparison(self):
+        self.assertEqual(self.scans([]), 0)
+        for path in (('pkg', 'notes.txt'), ('pkg', '__pycache__', 'edit.py'), ('.venv', 'lib.py')):
+            self.event(*path)
+        self.assertEqual(self.scans([]), 0)
+        write(self.p('pkg', 'edit.py'), 'a = 22\n')
+        self.event('pkg', 'edit.py')
+        self.event('pkg', 'edit.py', group=1)  # comes before the comparison starts
+        first = self.streams[-1]
+        self.assertEqual(self.scans([('pkg/edit.py', 2)]), 1)
+        self.assertEqual(self.scans([]), 0)
+        self.assertEqual(self.streams, [first])
+        self.assertEqual(os.listdir(first.home), [])
+
+    def test_an_event_that_comes_after_the_marker_starts_a_comparison(self):
+        self.late = [(os.fsencode(self.p('pkg', 'new.py')), srv.FS_FILE)]
+        write(self.p('pkg', 'new.py'))
+        self.assertEqual(self.scans([('pkg/new.py', 1)]), 1)
+        self.assertEqual(self.scans([]), 0)
+
+    def test_events_that_start_a_comparison(self):
+        for path, flags in ((('pkg', 'sub'), srv.FS_DIR), (('pkg', 'sub'), 0), (('pkg', 'link.py'), srv.FS_LINK),
+                            (('pkg', 'was_a_file'), srv.FS_DIR | srv.FS_FILE),
+                            (('pyproject.toml',), srv.FS_FILE), ((), srv.FS_DIR), (('pkg', 'notes.txt'), 0x1),
+                            ((), 0x20), (('.venv',), 0x40), (('..', 'another spelling', 'x.txt'), srv.FS_FILE)):
+            with self.subTest(path=path, flags=flags):
+                self.event(*path, flags=flags)
+                self.assertEqual(self.scans([]), 1)
+                self.assertEqual(self.scans([]), 0)
+
+    def test_events_of_the_stream_itself_are_no_change(self):
+        self.event(flags=srv.FS_HISTORY_DONE)
+        self.late = [(self.streams[-1].home, srv.FS_DIR)]
+        self.assertEqual(self.scans([]), 0)
+
+    def test_an_event_during_a_comparison_starts_the_next_one(self):
+        def disk_state(folder, watch, real=srv.disk_state):
+            result = real(folder, watch)
+            write(self.p('pkg', 'late.py'))
+            self.event('pkg', 'late.py')
+            return result
+
+        self.event('pkg', 'edit.py')
+        with unittest.mock.patch.object(srv, 'disk_state', disk_state):
+            self.assertEqual(self.request(), [])
+        self.assertEqual(self.scans([('pkg/late.py', 1)]), 1)
+
+    def test_without_the_marker_each_request_compares_for_a_time(self):
+        self.marker_comes = False
+        self.assertEqual(self.scans([]), 1)
+        number, self.marker_comes = srv.Stream.marker, True
+        for _ in range(3):
+            self.assertEqual(self.scans([]), 1)
+        self.assertEqual(srv.Stream.marker, number)  # and no request waits for a marker again
+        self.streams[-1].slow = 0
+        self.assertEqual(self.scans([]), 1)
+        self.assertEqual(self.scans([]), 0)
+
+    def test_the_marker_of_another_process_or_stream_does_not_count(self):
+        stream, number = self.streams[-1], srv.Stream.marker
+        self.marker_comes = False
+        for name in (f'{os.getpid() + 1}-{number + 1}', f'{os.getpid()}-{number}'):
+            self.late.append((os.path.join(stream.home, name.encode()), srv.FS_FILE))
+        stream.events(self.late)
+        self.assertFalse(stream.caught_up())
+
+    def test_a_link_in_place_of_the_marker_is_not_followed(self):
+        target = self.p('made_through_the_link.py')
+        os.symlink(target, os.path.join(self.streams[-1].home, b'%d-%d' % (os.getpid(), srv.Stream.marker + 1)))
+        self.assertFalse(self.streams[-1].caught_up())
+        self.assertFalse(os.path.lexists(target))
+
+    def test_an_added_project_gets_a_new_stream(self):
+        first, number = self.streams[-1], srv.Stream.marker
+        write(self.p('.claude', 'w', 'pyproject.toml'), TY_TABLE)
+        self.relay.project_frames(srv.to_uri(self.p('.claude', 'w', 'x.py')))
+        self.assertEqual(self.scans([]), 2)
+        self.assertEqual([s.folders for s in self.streams], [[self.root, self.p('.claude', 'w')]])
+        self.assertIsNot(self.streams[-1], first)
+        self.assertGreater(srv.Stream.marker, number)
+        self.event('.claude', 'w', 'x.py')
+        self.assertEqual(self.scans([]), 2)
+
+    def test_an_event_that_cannot_be_read_is_a_change(self):
+        with unittest.mock.patch.object(srv.Stream, 'matters', side_effect=ValueError):
+            self.event('pkg', 'notes.txt')
+            self.assertEqual(self.scans([]), 1)
+        self.assertEqual(self.scans([]), 0)
+
+    def test_without_a_stream_each_request_compares(self):
+        srv.FSEvents.stream = None
+        with unittest.mock.patch.object(srv.Stream, 'create', side_effect=OSError):
+            self.relay = srv.Relay(None, [self.root])
+            self.assertEqual(self.scans([]), 1)
+            self.assertEqual(self.scans([]), 1)
 
 
 class TestLocalFilesystems(Tree):
