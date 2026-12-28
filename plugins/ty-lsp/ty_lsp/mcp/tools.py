@@ -25,7 +25,8 @@ class Tools:
     def __init__(self, root: str) -> None:
         self.root = os.path.realpath(root)
         self.ty = Ty(self.root)
-        self.files: dict[str, tuple[str | None, list[str]]] = {}  # files can change between calls
+        # path -> (text, lines), for one call: a file can change before the next one
+        self.files: dict[str, tuple[str | None, list[str]]] = {}
 
     def call(self, name: str, arguments: Mapping[str, str | int], received: float | None = None) -> str:
         """The answer to a call that came at the time received (default: now)."""
@@ -88,7 +89,7 @@ class Tools:
         """(text, lines) of the file; the text is None when it cannot be read."""
         if path not in self.files:
             text = read_text(path)
-            self.files[path] = text, split_lines(text if text is not None else '')
+            self.files[path] = text, split_lines(text or '')
         return self.files[path]
 
     def open(self, path: str) -> str:
@@ -236,12 +237,10 @@ class Tools:
 
     def links(self, target: Target) -> list[Link]:
         """The definitions of what is at the position, as the location links that start() asks for."""
-        links = self.ty.request('textDocument/definition', target)
-        return [] if links is None else links
+        return self.ty.request('textDocument/definition', target) or []
 
     def workspace_symbols(self, name: str) -> list[WorkspaceSymbol]:
-        matches = self.ty.request('workspace/symbol', {'query': name})
-        return [] if matches is None else matches
+        return self.ty.request('workspace/symbol', {'query': name}) or []
 
     def file_defining(self, parts: list[str]) -> str:
         """The one file of the workspace that defines the symbol."""
@@ -305,7 +304,7 @@ class Tools:
     ) -> str:
         target, place = self.at(symbol, file, line, column)
         found = self.ty.request('textDocument/references', {**target, 'context': {'includeDeclaration': True}})
-        if found is None or not found:
+        if not found:
             raise ToolError(f'ty resolves no symbol at {place}')
         rows = sorted((to_path(r['uri']), r['range']['start']['line'], r['range']['start']['character']) for r in found)
         files = len({r[0] for r in rows})
@@ -317,14 +316,11 @@ class Tools:
     ) -> str:
         target, place = self.at(symbol, file, line, column)
         items = self.ty.request('textDocument/prepareCallHierarchy', target)
-        if items is None or not items:
+        if not items:
             raise ToolError(f'ty sees no function, method or class at {place}')
         rows: set[tuple[str, int, int, str]] = set()
         for item in items:
-            calls = self.ty.request('callHierarchy/incomingCalls', {'item': item})
-            if calls is None:
-                continue
-            for call in calls:
+            for call in self.ty.request('callHierarchy/incomingCalls', {'item': item}) or []:
                 caller, module = call['from'], call['from'].get('kind') == 2
                 for r in call['fromRanges']:
                     rows.add(
@@ -362,7 +358,7 @@ class Tools:
     def hover(self, symbol: str, file: str | None = None, line: int | None = None, column: int | None = None) -> str:
         target, place = self.at(symbol, file, line, column)
         found = self.ty.request('textDocument/hover', target)
-        if found is None or not found:
+        if not found:
             raise ToolError(f'ty has no information at {place}')
         contents = found['contents']
         return f'{place}\n{contents["value"] if isinstance(contents, dict) else contents}'
@@ -371,7 +367,7 @@ class Tools:
         path = self.python_file(file)
         uri = self.open(path)
         result = self.ty.request('textDocument/diagnostic', {'textDocument': {'uri': uri}})
-        found = (result.get('items', []) or []) if result is not None else []
+        found = (result.get('items') if result else None) or []
         severity = {1: 'error', 2: 'warning', 3: 'information'}
         # The hints (4) are for an editor, which greys out an unused name or unreachable code.
         items = [d for d in found if d.get('severity') != 4]

@@ -51,7 +51,8 @@ class Ty:
         self.inbox: Inbox = queue.Queue()  # the answers of ty, None at the end, and an empty message from cancel()
         self.stale: list[str] = []  # the folders that the relay does not compare with the disk
         self.folders: set[str] = set()  # the workspace folders of ty
-        self.problems: collections.deque[str] = collections.deque(maxlen=3)  # errors for the user
+        # the errors that ty wants to show to a person
+        self.problems: collections.deque[str] = collections.deque(maxlen=3)
         self.missed = 0
         self.next_id = 0
         self.deadline = 0.0
@@ -98,7 +99,7 @@ class Ty:
             },
         )
         # A column of the MCP server is an index into a str. LSP lets a server answer with utf-16 columns instead.
-        capabilities = (result.get('capabilities', {}) or {}) if result is not None else {}
+        capabilities = (result.get('capabilities') if result else None) or {}
         encoding = capabilities.get('positionEncoding') or 'utf-16'
         if encoding != 'utf-32':
             raise ToolError(f'this ty counts columns in {encoding}, and ty-lsp-mcp needs utf-32. Use a newer ty.')
@@ -132,7 +133,7 @@ class Ty:
             if 'id' in msg:
                 if method == 'workspace/configuration':  # for each folder, also a later one
                     items = cast(Sequence[Mapping[str, str]], params['items'])
-                    self.folders.update(to_path(i['scopeUri']) for i in items if i.get('scopeUri', ''))
+                    self.folders.update(to_path(i['scopeUri']) for i in items if i.get('scopeUri'))
                 outbox.put({'id': msg['id'], **self.answer(method, params)})
             elif method == 'window/showMessage' and params.get('type') == 1:
                 text = cast(str, params['message'])

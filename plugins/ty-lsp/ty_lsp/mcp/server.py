@@ -254,7 +254,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='Read-only MCP server for Python code navigation with ty.')
     parser.add_argument(
         '--root',
-        default=os.environ.get('TY_LSP_ROOT', '') or os.getcwd(),
+        default=os.environ.get('TY_LSP_ROOT') or os.getcwd(),
         help='workspace root (default: $TY_LSP_ROOT, else the working directory)',
     )
     root = parser.parse_args().root

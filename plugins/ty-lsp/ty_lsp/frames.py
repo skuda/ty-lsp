@@ -18,7 +18,7 @@ def read_raw(stream: IO[bytes]) -> tuple[bytes, bytes] | tuple[None, None]:
         name, _, value = line.decode('ascii', 'replace').partition(':')
         if name.strip().lower() == 'content-length':
             length = int(value.strip())
-    return header, stream.read(0 if length is None else length)
+    return header, stream.read(length or 0)
 
 
 def decoded(body: bytes) -> Json:

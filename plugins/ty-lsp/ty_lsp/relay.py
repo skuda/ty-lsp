@@ -83,10 +83,8 @@ def rewrite_initialize(msg: Message, cwd: str) -> tuple[Message, list[str]]:
     """Return (message, folders) with the workspace folders replaced by the ty project folders."""
     params = cast(Message, msg.get('params') or {})
     init = cast(InitializeParams, params)
-    root_uri, root_path = init.get('rootUri'), init.get('rootPath')
-    root = cwd if root_path in (None, '') else root_path
-    if root_uri not in (None, ''):
-        root = to_path(root_uri)
+    root_uri = init.get('rootUri')
+    root = to_path(root_uri) if root_uri else (init.get('rootPath') or cwd)
     folders = project_folders(root)
     if folders == [root]:
         return msg, folders
@@ -150,6 +148,8 @@ def fit_configuration(msg: Json, asked: dict[RequestId, int]) -> Message | None:
 
 @dataclass
 class OpenDocument:
+    """An open document as ty has it. text is None when it is not known."""
+
     language: str | None
     version: int | None
     text: str | None
@@ -158,9 +158,10 @@ class OpenDocument:
 class Relay:
     def __init__(self, server_stdin: IO[bytes], folders: list[str], client: IO[bytes] | None = None) -> None:
         self.server_stdin, self.client = server_stdin, client
-        self.asked: dict[RequestId, int] = {}  # workspace/configuration request id -> item count
+        # id of each open workspace/configuration request of ty -> its number of items
+        self.asked: dict[RequestId, int] = {}
         self.folders = [os.path.normpath(f) for f in folders]
-        self.docs: dict[str, OpenDocument] = {}
+        self.docs: dict[str, OpenDocument] = {}  # by uri
         self.unwatched: set[str] = set()  # folders over MAX_WATCHED
         self.held = False  # whether the last scan kept a path only for an open document; a didClose can end that
         # path -> disk_state entry below the folders, and the coverage, of the last scan

@@ -159,12 +159,14 @@ class FSEvents(Watch):
     """The Watch of macOS. One Stream serves the scans one after the other, as long as the roots are the same.
 
     A marker took 12 ms on the Macs of GitHub, and the scan of 900 paths 6 to 23 ms. A scan also needs no order of
-    events. So done() closes the Stream after a scan of fewer than MIN_PATHS paths."""
+    events. So after a scan of fewer than MIN_PATHS paths there is no Stream, and the relay scans before each
+    request."""
 
     stream: ClassVar[Stream | None] = None
     small = False
+    # Device and inode of files with, or before with, another hard link; see shared.
     linked: ClassVar[set[tuple[int, int]]] = set()
-    before: ClassVar[set[tuple[int, int]]] = set()  # device and inode from the previous scan; see shared
+    before: ClassVar[set[tuple[int, int]]] = set()
 
     @override
     def start(self, folders: list[str]) -> bool:
@@ -172,11 +174,10 @@ class FSEvents(Watch):
         roots = [true_path(folder) for folder in folders]
         if self.small or not local_filesystems(roots, mac_mounts):
             return False
-        if self.stream is not None and self.stream.roots != roots:
+        if self.stream and self.stream.roots != roots:
             self.end()
         try:
-            stream = self.stream if self.stream is not None else Stream(roots)
-            FSEvents.stream = stream
+            FSEvents.stream = stream = self.stream or Stream(roots)
         except (OSError, AttributeError):  # AttributeError: a library without one of the functions
             return False
         # A folder that is a link can have had another target when true_path followed it.
@@ -187,7 +188,7 @@ class FSEvents(Watch):
         return ready
 
     def end(self) -> None:
-        if self.stream is not None:
+        if self.stream:
             self.stream.close()
         FSEvents.stream = None
 

@@ -29,3 +29,5 @@ extra-paths = ["plugins/ty-lsp", "tests"]
 
 [tool.ty.rules]
 all = "error"
+# In LSP messages and in the environment, an empty value means the same as no value.
+truthiness-test-of-none-union = "ignore"

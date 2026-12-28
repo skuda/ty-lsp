@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 
 def find_ty(folders: Sequence[str], cwd: str, env: Mapping[str, str]) -> str | None:
     explicit = env.get('TY_LSP_BIN')
-    if explicit not in (None, ''):
+    if explicit:
         return explicit
     for root in (*folders, cwd):
         local = os.path.join(root, '.venv', 'bin', 'ty')
@@ -45,10 +45,8 @@ def outside_venv(ty: str, env: Mapping[str, str]) -> str:
         digest = sha256_of(ty)
     except OSError:
         return ty
-    base = env.get('XDG_CACHE_HOME')
-    cache = os.path.join(
-        base if base not in (None, '') else os.path.join(os.path.expanduser('~'), '.cache'), 'ty-lsp', digest[:16]
-    )
+    base = env.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
+    cache = os.path.join(base, 'ty-lsp', digest[:16])
     copy = os.path.join(cache, 'ty')
     if not has_digest(copy, digest):
         tmp = f'{copy}.{os.getpid()}.tmp'

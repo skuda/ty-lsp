@@ -58,8 +58,7 @@ def file_key(st: os.stat_result) -> FileKey | None:
 def fingerprint(st: os.stat_result) -> Fingerprint:
     """What Watch compares of a path that it looks at itself: the file_key of a regular file, else its device,
     inode and type."""
-    key = file_key(st)
-    return key if key is not None else (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode))
+    return file_key(st) or (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode))
 
 
 def look(path: str | bytes) -> Fingerprint | int | None:

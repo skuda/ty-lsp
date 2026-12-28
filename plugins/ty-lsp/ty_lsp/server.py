@@ -21,7 +21,7 @@ from ty_lsp.relay import Relay, rewrite_initialize, whole_text_sync
 
 
 def die_with_parent() -> None:
-    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})  # run() blocks it, and ty would inherit that
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})  # main() blocks it, and ty would inherit that
     with contextlib.suppress(OSError, AttributeError):
         ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
 
@@ -75,11 +75,8 @@ def copy_out(server: subprocess.Popen[bytes], dst: IO[bytes], relay: Relay, init
 
 def main() -> int:
     # Two threads write to stdout. With PYTHONUNBUFFERED, sys.stdout.buffer has no lock that keeps a frame whole.
-    with open(sys.stdout.fileno(), 'wb', closefd=False) as stdout:
-        return run(sys.stdin.buffer, stdout)
-
-
-def run(stdin: IO[bytes], stdout: IO[bytes]) -> int:
+    stdin = sys.stdin.buffer
+    stdout = open(sys.stdout.fileno(), 'wb', closefd=False)  # noqa: SIM115 - it lives as long as the process
     cwd = os.getcwd()
     raw, msg = read_frame(stdin)
     if raw is None:
