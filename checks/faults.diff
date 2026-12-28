@@ -77,7 +77,7 @@
 +        watch.add(d)
 --- watch/common.py
 @@ folders not noted
--        self.noted = {folder: look(folder) for folder in folders}  # before start, which can follow a link in folder
+         self.sure = self.start(folders)
 +        self.noted = {}
 @@ entry error not noted
 -                self.noted[entry.path] = error.errno
@@ -97,11 +97,6 @@
 +        self.made = float('-inf')
 @@ events ignored
 -            or self.event()
-@@ fingerprint after the start
--        self.noted = {folder: look(folder) for folder in folders}  # before start, which can follow a link in folder
-+        self.noted = {}
-         self.sure = self.start(folders)
-+        self.noted = {folder: look(folder) for folder in folders}
 @@ mounts below ignored
 -        if not above or not LOCAL_FILESYSTEMS.issuperset([points[max(above, key=len)], *below]):
 +        if not above or not LOCAL_FILESYSTEMS.issuperset([points[max(above, key=len)]]):

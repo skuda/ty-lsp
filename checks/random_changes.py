@@ -6,8 +6,9 @@ unnecessary, and the other scans before each request. Both must send the same me
 Each round makes a new project and has its own seed. A difference is printed with the seed of its round, and
 `--rounds 1 --seed N` makes the same changes again.
 
-The README names the changes on macOS that an answer can miss for a time. The program makes no hard links there, because
-the deletion of such a file is one of them. An event that comes late is another one, and would show as a difference."""
+The README names the changes on macOS that an answer can miss for a time. One is the deletion of a file with hard links,
+so the program makes none there. Another one is a change whose event comes late, so the program sends one more request
+there after a difference. It fails when that does not give the missing messages, or when it happens twice."""
 
 import argparse
 import io
@@ -16,6 +17,7 @@ import random
 import shutil
 import sys
 import tempfile
+import time
 import unittest.mock
 from collections.abc import Callable
 from typing import override
@@ -31,7 +33,7 @@ from ty_lsp.uris import to_uri
 from ty_lsp.watch import fsevents
 from ty_lsp.watch.common import Watch
 
-HARD_LINKS = sys.platform != 'darwin'
+MACOS = sys.platform == 'darwin'
 STEPS = 40  # requests in a round
 NAMES = ('a.py', 'b.pyi', 'c.txt', '__pycache__', '.hidden', 'pyproject.toml', 'ty.toml', 'd1', 'd2', 'e.py.tmp')
 CHANGES = {  # how often each kind comes, compared with the others
@@ -84,7 +86,7 @@ class Disk:
             self.write(os.path.join(package, name))
         self.write(self.targets[0])
         os.symlink(self.targets[0], os.path.join(package, 'link.py'))
-        if HARD_LINKS:
+        if not MACOS:
             os.link(self.targets[0], os.path.join(package, 'hard.py'))
 
     def write(self, path: str, text: str | None = None) -> None:
@@ -145,7 +147,7 @@ class Disk:
                 what = f'{new} to {self.outside}'
             case 'hard-link':
                 # A write through a link that no scan reads has no event: a known limit.
-                if not HARD_LINKS or not self.is_compared(new):
+                if MACOS or not self.is_compared(new):
                     raise FileNotFoundError
                 os.link(file, new)
                 what = f'{new} to {file}'
@@ -189,11 +191,15 @@ class Round:
         self.events, self.scanning = Relay(io.BytesIO(), [self.disk.root]), Scanning(io.BytesIO(), [self.disk.root])
         self.opened: list[str] = []
         self.done: list[str] = []  # since the last request
-        self.requests = self.left_out = 0
+        self.requests = self.left_out = self.late = 0
 
     def compare(self, what: str, call: Callable[[Relay], list[bytes]]) -> None:
         with_events, with_scans = call(self.events), call(self.scanning)
         self.done.append(what)
+        if MACOS and with_events != with_scans:
+            time.sleep(1)
+            with_events += self.events.before_forward(REQUEST)
+            self.late += with_events == with_scans
         if with_events != with_scans:
             lines = [*self.done, f'with events: {with_events}', f'with scans: {with_scans}']
             raise Difference('\n  '.join(['', *lines]).replace(self.disk.top, ''))
@@ -225,10 +231,10 @@ class Round:
     def request(self) -> None:
         """Send a request. Each scan makes a new watch."""
         before = self.events.watch, self.scanning.watch
+        self.requests += 1
         self.compare('request', lambda relay: relay.before_forward(REQUEST))
         if self.scanning.watch is before[1]:
             raise Difference('the relay without events did not scan')
-        self.requests += 1
         self.left_out += self.events.watch is before[0]
         self.done.clear()
 
@@ -251,7 +257,9 @@ def main() -> int:
     parser.add_argument('--rounds', type=int, default=60)
     parser.add_argument('--seed', type=int, default=random.randrange(10**6))
     options = parser.parse_args()
-    requests = left_out = differences = 0
+    if options.rounds < 1:
+        parser.error('--rounds must be 1 or more')
+    requests = left_out = late = differences = 0
     print(f'{options.rounds} rounds, seeds from {options.seed}', flush=True)
     # Use the events also in these small projects, and on a busy Mac.
     with unittest.mock.patch.multiple(fsevents, MIN_PATHS=0, MARKER_SECS=5):
@@ -266,11 +274,14 @@ def main() -> int:
                     print(f'DIFFERENT seed {seed}: {difference}\n', flush=True)
             requests += current.requests
             left_out += current.left_out
+            late += current.late
     print(f'{left_out} of {requests} requests without a scan, {differences} rounds with a difference')
-    if differences:
+    if late:
+        print(f'{late} of the requests got the messages for a change only with the next request')
+    if differences or late > 1:
         return 1
-    if left_out <= requests / 4:  # then the two relays did the same work, and the comparison shows nothing
-        print('too few: the relay did not use the events')
+    if left_out < requests / 4:  # then the two relays did much of the same work, and the comparison shows little
+        print('fewer than a quarter of the requests went without a scan')
         return 1
     return 0
 

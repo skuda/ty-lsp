@@ -79,10 +79,10 @@ def failed_test(module: str = '', code: str = '') -> str | None:
             raise RuntimeError(f'no end after {TIME_LIMIT} s') from error
     if run.returncode == 0:
         return None
-    for line in run.stderr.splitlines():
-        if line.startswith(('FAIL: ', 'ERROR: ')):
-            return line
-    raise RuntimeError(f'no result, exit code {run.returncode}')
+    failures = [line for line in run.stderr.splitlines() if line.startswith(('FAIL: ', 'ERROR: '))]
+    if run.returncode != 1 or not failures:
+        raise RuntimeError(f'no result, exit code {run.returncode}')
+    return failures[0]
 
 
 def main() -> int:
@@ -90,14 +90,19 @@ def main() -> int:
     parser.add_argument('--jobs', type=int, default=os.cpu_count())
     parser.add_argument('names', nargs='*', metavar='NAME', help='the names of the faults (default: all)')
     options = parser.parse_args()
-    faults = [fault for fault in read_faults() if not options.names or fault.name in options.names]
-    if not faults or len({fault.name for fault in faults}) != len(faults):
-        sys.exit('no fault with this name, or two faults with the same name')
+    faults = read_faults()
+    names = [fault.name for fault in faults]
+    if len(set(names)) != len(names):
+        sys.exit('two faults have the same name')
+    if unknown := set(options.names) - set(names):
+        parser.error(f'no fault has the name {", ".join(sorted(unknown))}')
+    if options.names:
+        faults = [fault for fault in faults if fault.name in options.names]
     codes: list[str] = []
     for fault in faults:
         try:
             codes.append(fault.code())
-        except (SyntaxError, ValueError) as error:
+        except (OSError, SyntaxError, ValueError) as error:
             print(f'{fault.module}, {fault.name}: {error}')
     if len(codes) != len(faults):
         return 1
