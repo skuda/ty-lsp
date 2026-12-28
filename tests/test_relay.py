@@ -20,6 +20,10 @@ class TestFileUri(Tree):
         path = self.p('100% café ' + os.fsdecode(b'\xff') + '.py')
         self.assertEqual(to_uri(path), Path(path).as_uri())
 
+    def test_a_relative_path_has_no_file_uri(self) -> None:
+        with self.assertRaisesRegex(ValueError, 'pkg/x.py is not an absolute path'):
+            to_uri('pkg/x.py')
+
 
 class TestInitializeRewrite(Tree):
     def init_msg(self, root: str) -> Message:

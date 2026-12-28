@@ -9,7 +9,7 @@ def to_uri(path: str) -> str:
     # Path preserves .. in a client's rootPath, which can cross a symbolic link.
     absolute = pathlib.Path(path)
     if not absolute.is_absolute():
-        raise ValueError("relative paths can't be expressed as file URIs")
+        raise ValueError(f'{path} is not an absolute path')
     return 'file://' + quote(os.fsencode(absolute))
 
 
