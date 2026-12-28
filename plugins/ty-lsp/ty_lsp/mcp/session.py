@@ -70,7 +70,7 @@ class Ty:
                 'textDocument': {'definition': {'linkSupport': True}, 'diagnostic': {},
                                  'documentSymbol': {'hierarchicalDocumentSymbolSupport': True},
                                  'hover': {'contentFormat': ['markdown', 'plaintext']}}}})
-        # A column of this script is an index into a str. LSP lets a server answer with utf-16 columns instead.
+        # A column of the MCP server is an index into a str. LSP lets a server answer with utf-16 columns instead.
         encoding = ((result or {}).get('capabilities') or {}).get('positionEncoding') or 'utf-16'
         if encoding != 'utf-32':
             raise ToolError(f'this ty counts columns in {encoding}, and ty-lsp-mcp needs utf-32. Use a newer ty.')

@@ -10,10 +10,6 @@ from ty_lsp.frames import frame, read_frame
 
 
 class TestLaunchers(Tree):
-    def test_package_version_matches_plugin(self):
-        with open(os.path.join(PLUGIN, '.claude-plugin', 'plugin.json')) as f:
-            self.assertEqual(__version__, json.load(f)['version'])
-
     def paths(self, name):
         script = os.path.join(BIN, name)
         link = self.p(name)

@@ -137,7 +137,7 @@ class Server:
             return {'jsonrpc': '2.0', 'id': msg['id'], 'result': self.answer(msg['method'], msg['params'])}
         except RpcError as e:
             return error_reply(msg['id'], *e.args)
-        except Exception as e:  # an answer of ty that this script does not expect must not end the thread
+        except Exception as e:  # an answer of ty that the MCP server does not expect must not end the thread
             log(traceback.format_exc())
             return error_reply(msg['id'], -32603, f'ty-lsp-mcp failed on this request: {type(e).__name__}: {e}')
 
