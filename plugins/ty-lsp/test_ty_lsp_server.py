@@ -716,6 +716,17 @@ class TestWatch(ChangedFiles):
                 os.unlink(self.p('pkg', 'link.py'))
                 self.request()
 
+    def test_a_file_whose_other_hard_link_is_gone_is_reported(self):
+        target = self.outside()
+        write(target, 'a = 1\n')
+        os.link(target, self.p('pkg', 'link.py'))
+        self.assertEqual(self.scans([('pkg/link.py', 1)]), 1)
+        os.unlink(target)
+        self.request()
+        self.assertEqual(self.scans([]), 0)
+        os.unlink(self.p('pkg', 'link.py'))
+        self.assertEqual(self.scans([('pkg/link.py', 3)]), 1)
+
     def test_the_target_of_a_broken_link_is_reported_when_it_appears(self):
         target = self.outside()
         os.symlink(target, self.p('pkg', 'link.py'))

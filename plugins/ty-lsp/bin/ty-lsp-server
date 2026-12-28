@@ -293,6 +293,8 @@ class Watch:
     list has a filesystem that is not in LOCAL_FILESYSTEMS for the folders as the scan starts: a system does not
     report what another host changes there."""
 
+    linked = set()  # inodes of files that had another hard link; macOS sends no event for some of them, also later
+
     def __init__(self, folders):
         self.noted, self.made = {}, time.monotonic()
         self.sure = local_filesystems(folders) and self.start(folders)
@@ -319,7 +321,9 @@ class Watch:
             if entry.is_symlink():
                 self.noted[entry.path] = error.errno
             raise
-        if entry.is_symlink() or st.st_nlink > 1:
+        if st.st_nlink > 1:
+            self.linked.add(st.st_ino)
+        if entry.is_symlink() or st.st_ino in self.linked:
             self.noted[entry.path] = fingerprint(st)
         return st
 

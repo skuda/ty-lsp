@@ -242,8 +242,7 @@ systemd user manager is unavailable, the thread writes to stderr. ty keeps
 running, and the cap is not guaranteed. It also warns if it cannot verify
 the scope and limit within five seconds after `busctl` returns while ty is alive.
 The `busctl` of systemd 255 (Ubuntu 24.04) cannot pass a pidfd, so ty ran without the limit there. With
-systemd 259 (Ubuntu 26.04) the limit worked.
-macOS is untested.
+systemd 259 (Ubuntu 26.04) the limit worked. On macOS, ty runs without the limit.
 
 ### Allocator background threads
 
