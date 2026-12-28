@@ -48,8 +48,8 @@ script relays that traffic to `ty server` and changes it in six places:
    not reported as deleted, and so does a path below one, unless the comparison of a workspace folder
    below that path reads it. A folder with more than MAX_WATCHED directories and compared files is
    compared from then on by its own configuration files only. The script tells the client on stderr and
-   with a telemetry/event notification that has NOT_COMPARED. On Linux the script leaves the comparison
-   out when inotify says that nothing changed since the last one (see Watch).
+   with a telemetry/event notification that has NOT_COMPARED. On Linux and macOS the script leaves the
+   comparison out when the system says that nothing changed since the last one (see Watch).
 5. initialize answer: when ty offers incremental text sync, the script offers whole-text sync
    instead, so that a client that follows the answer sends the document's full text in each
    didChange. An incremental change that Claude
@@ -83,6 +83,7 @@ cgroup it started in. The scope sets no MemorySwapMax (README.md, "Memory limit"
 """
 import ctypes
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -94,6 +95,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -110,7 +112,14 @@ WATCHED_NAMES = ('pyproject.toml', 'ty.toml')
 DIR = 'dir'  # the disk_state value of a directory
 # From linux/inotify.h. IN_CHANGES: content, attributes, moved from, moved to, created, deleted.
 IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
-LOCAL_FILESYSTEMS = {b'ext2', b'ext3', b'ext4', b'btrfs', b'xfs', b'tmpfs'}  # see Watch
+# From FSEvents.h of macOS. FS_STREAM: events for single files, events for the paths above a folder, no delay for the
+# first event. FS_SCAN: must scan subdirectories, a path above a folder changed, mount, unmount.
+FS_STREAM, FS_SCAN = 0x10 | 0x4 | 0x2, 0x1 | 0x20 | 0x40 | 0x80
+FS_FILE, FS_DIR, FS_LINK, FS_SINCE_NOW = 0x10000, 0x20000, 0x40000, 0xFFFFFFFFFFFFFFFF
+MARKER_SECS = 0.1  # see Stream
+MIN_PATHS = 1000  # see FSEvents
+LOCAL_FILESYSTEMS = ({b'apfs', b'hfs'} if sys.platform == 'darwin' else
+                     {b'ext2', b'ext3', b'ext4', b'btrfs', b'xfs', b'tmpfs'})  # see Watch
 RESCAN_SECS = 60  # see Watch
 EVENTS_SIZE = 1 << 20  # bytes; the events of a kernel queue of the default length with short names need half of it
 
@@ -190,6 +199,11 @@ def compared_name(name):
     return name.endswith(WATCHED_SUFFIXES) or name in WATCHED_NAMES
 
 
+def scanned(name, directory):
+    """Whether the comparison reads a file, or a directory, with this name."""
+    return not skipped(name) and bool(directory or compared_name(name))
+
+
 def file_key(st):
     """The fingerprint of a regular file, None for another kind (a named pipe, a device). The scan lists
     a configuration file of another kind as unread, so it keeps its previous state and is not reported:
@@ -217,23 +231,60 @@ def look(path):
         return error.errno
 
 
-def local_filesystems(folders, mountinfo='/proc/self/mountinfo'):
-    """Whether each folder, and each mount below it, is on a filesystem of LOCAL_FILESYSTEMS. Only Linux has the
-    file mountinfo."""
-    mounts = {}  # mount point -> filesystem type; a later mount on the same point hides the earlier one
+class Mount(ctypes.Structure):
+    """struct statfs of macOS with 64-bit inode numbers."""
+    _fields_ = [('sizes', ctypes.c_uint32 * 2), ('counts', ctypes.c_uint64 * 5), ('numbers', ctypes.c_uint32 * 6),
+                ('kind', ctypes.c_char * 16), ('point', ctypes.c_char * 1024), ('source', ctypes.c_char * 1024),
+                ('rest', ctypes.c_uint32 * 8)]
+
+
+def linux_mounts(mountinfo='/proc/self/mountinfo'):
+    """Mount point -> filesystem type. A later mount on the same point hides the earlier one."""
+    points = {}
+    with open(mountinfo, 'rb') as f:
+        for line in f:
+            left, _, right = line.partition(b' - ')
+            point = re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m[1], 8)]), left.split(b' ')[4])
+            points[point] = right.split(b' ')[0]
+    return points
+
+
+def mac_mounts():
+    """The same for macOS. Empty when macOS does not give the complete list."""
+    libc = ctypes.CDLL(None)
+    getfsstat = getattr(libc, 'getfsstat$INODE64', None) or libc.getfsstat  # the first name is for x86_64
+    found = (Mount * (getfsstat(None, 0, 2) + 8))()  # 2: MNT_NOWAIT
+    count = getfsstat(found, ctypes.sizeof(found), 2)
+    return {m.point: m.kind for m in found[:count]} if 0 < count < len(found) else {}
+
+
+def true_path(path):
+    """The path without symbolic links and, for a directory on macOS, with the letter case of the names on disk, as
+    bytes."""
+    if sys.platform == 'darwin':
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK)
+            try:
+                return fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(b'\0')
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+    return os.fsencode(os.path.realpath(path))
+
+
+def local_filesystems(folders, mounts):
+    """Whether each folder, and each mount below it, is on a filesystem of LOCAL_FILESYSTEMS. mounts gives the mount
+    points and their filesystem types."""
     try:
-        with open(mountinfo, 'rb') as f:
-            for line in f:
-                left, _, right = line.partition(b' - ')
-                point = re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m[1], 8)]), left.split(b' ')[4])
-                mounts[point] = right.split(b' ')[0]
+        points = mounts()
     except (OSError, IndexError):
         return False
     for folder in folders:
-        real = os.fsencode(os.path.realpath(folder)).rstrip(b'/') + b'/'
-        above = [point for point in mounts if real.startswith(point.rstrip(b'/') + b'/')]
-        below = [kind for point, kind in mounts.items() if point.startswith(real)]
-        if not above or not LOCAL_FILESYSTEMS.issuperset([mounts[max(above, key=len)], *below]):
+        real = true_path(folder).rstrip(b'/') + b'/'
+        above = [point for point in points if real.startswith(point.rstrip(b'/') + b'/')]
+        below = [kind for point, kind in points.items() if point.startswith(real)]
+        if not above or not LOCAL_FILESYSTEMS.issuperset([points[max(above, key=len)], *below]):
             return False
     return True
 
@@ -242,38 +293,37 @@ class Watch:
     """Answers whether the scan of all folders that starts after it was made would now give another result.
     changed() is False when nothing says so; then the relay leaves the next scan out.
 
-    It uses Linux inotify watches on the directories that the scan reads. inotify reports a change through the
-    directory that the change was made in, so changed() itself looks at the paths in noted: the folders, each file
-    that is a symbolic link or has another hard link, and the configuration files of a folder over MAX_WATCHED.
-    inotify does not report everything, for example a write through a memory map. So changed() is also True when the
-    scan is RESCAN_SECS old. It is always True on another system, when a directory that the scan reads got no
-    watch, and when the mount list has a filesystem that is not in LOCAL_FILESYSTEMS for the folders as the scan
-    starts: inotify does not report what another host changes there."""
-
-    full = False  # the user has no inotify watches left
+    The system reports a change through the path that the change was made with. So changed() itself looks at the
+    paths in noted: the folders that the scan reads, the files that are symbolic links, those for which shared() is
+    True, and the configuration files of a folder over MAX_WATCHED. The system does not report everything, for example
+    a write through a memory map. So changed() is also True when the scan is RESCAN_SECS old. It is always True when
+    sure is False, which start() or drop() decides. This class is for a system without events: Linux has Inotify and
+    macOS has FSEvents. Both trust only a folder on LOCAL_FILESYSTEMS in the mount list as the scan starts, because a
+    system does not report what another host changes."""
 
     def __init__(self, folders):
-        self.sure, self.noted, self.made = False, {}, time.monotonic()
-        if self.full or not local_filesystems(folders):
-            return
-        self.libc = ctypes.CDLL(None, use_errno=True)
-        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-        if self.fd >= 0:
-            self.close, self.sure = weakref.finalize(self, os.close, self.fd), True
-            self.noted = {folder: look(folder) for folder in folders}
+        self.made = time.monotonic()
+        self.noted = {folder: look(folder) for folder in folders}  # before start, which can follow a link in folder
+        self.sure = self.start(folders)
+
+    def start(self, folders):
+        """Whether changed() can rely on events from now on."""
+        return False
 
     def add(self, directory):
         """Call when the scan has opened directory and before it reads the entries, so that no change falls between
         the two."""
-        if self.sure and self.libc.inotify_add_watch(self.fd, os.fsencode(directory), IN_CHANGES | IN_ONLYDIR) < 0:
-            Watch.full = ctypes.get_errno() == errno.ENOSPC
-            self.drop()
 
     def drop(self):
-        """Give the watches back. changed() is True from now on."""
-        if self.sure:
-            self.sure = False
-            self.close()
+        """changed() is True from now on."""
+        self.sure = False
+
+    def done(self, paths):
+        """Call at the end of the scan with the number of paths that it compared."""
+
+    def shared(self, st):
+        """Whether a change of this file can come without an event because of another hard link."""
+        return st.st_nlink > 1
 
     def stat(self, entry):
         """entry.stat(), noted when the file can change without an event in the directory of entry."""
@@ -283,13 +333,40 @@ class Watch:
             if entry.is_symlink():
                 self.noted[entry.path] = error.errno
             raise
-        if entry.is_symlink() or st.st_nlink > 1:
+        if entry.is_symlink() or self.shared(st):
             self.noted[entry.path] = fingerprint(st)
         return st
 
     def changed(self):
         return (not self.sure or time.monotonic() - self.made > RESCAN_SECS or self.event()
                 or any(look(path) != seen for path, seen in self.noted.items()))
+
+
+class Inotify(Watch):
+    """The Watch of Linux. It puts an inotify watch on each directory that the scan reads."""
+
+    full = False  # the user has no inotify watches left
+
+    def start(self, folders):
+        if self.full or not local_filesystems(folders, linux_mounts):
+            return False
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0:
+            return False
+        self.close = weakref.finalize(self, os.close, self.fd)
+        return True
+
+    def add(self, directory):
+        if self.sure and self.libc.inotify_add_watch(self.fd, os.fsencode(directory), IN_CHANGES | IN_ONLYDIR) < 0:
+            Inotify.full = ctypes.get_errno() == errno.ENOSPC
+            self.drop()
+
+    def drop(self):
+        """Give the watches back too."""
+        if self.sure:
+            self.sure = False
+            self.close()
 
     def event(self):
         """Whether an event came for a path that a scan compares, or for a watched directory itself, or because the
@@ -303,9 +380,181 @@ class Watch:
             _, mask, _, size = struct.unpack_from('iIII', data, at)
             name = os.fsdecode(data[at + 16:at + 16 + size].rstrip(b'\0'))
             at += 16 + size
-            if not name or not skipped(name) and (mask & IN_ISDIR or compared_name(name)):
+            if not name or scanned(name, mask & IN_ISDIR):
                 return True
         return len(data) > EVENTS_SIZE - 272  # more events can wait: one has 16 bytes and a name of up to 256
+
+
+def end_stream(services, stream, queue, _callback):
+    """End an FSEvents stream. macOS can still run the callback after Invalidate, and Python must not free it then or
+    end the process. So this waits until the queue has run what it had, with an empty job: free(NULL)."""
+    libc = ctypes.CDLL(None)
+    services.FSEventStreamStop(stream)
+    services.FSEventStreamInvalidate(stream)
+    libc.dispatch_sync_f(queue, None, libc.free)
+    services.FSEventStreamRelease(stream)
+    libc.dispatch_release(queue)
+
+
+class Stream:
+    """The FSEvents stream of macOS for the roots, which true_path gave. count grows with each event for a path that a
+    scan compares.
+
+    macOS gives an event some time after the change. So caught_up() makes a marker, a file in a directory that the
+    stream reports too, and waits for its event. macOS gives no guarantee for the order: on a busy machine, an event
+    for an earlier change can come after the one of the marker. A marker that takes longer than MARKER_SECS is a sign
+    of that, and then caught_up() of this stream is False for RESCAN_SECS."""
+
+    marker = 0  # the number of the last marker of this process: a late event for an earlier stream matches no new one
+
+    def __init__(self, roots):
+        self.roots, self.count, self.wanted, self.reached, self.slow = roots, 0, None, None, 0
+        self.below = tuple(root.rstrip(b'/') + b'/' for root in roots)
+        self.coverage = {os.fsdecode(root): True for root in roots}  # see compared
+        self.news = threading.Condition()
+        home = os.path.join(tempfile.gettempdir(), f'ty-lsp-{os.getuid()}')
+        os.makedirs(home, mode=0o700, exist_ok=True)
+        self.home = true_path(home)
+        self.create()
+
+    def create(self):
+        """Start the stream. OSError when macOS refuses it."""
+        pointer = ctypes.c_void_p
+        foundation = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+        services = self.services = ctypes.CDLL('/System/Library/Frameworks/CoreServices.framework/CoreServices')
+        text, array, make = (foundation.CFStringCreateWithFileSystemRepresentation, foundation.CFArrayCreate,
+                             services.FSEventStreamCreate)
+        text.restype, text.argtypes = pointer, [pointer, ctypes.c_char_p]
+        array.restype, array.argtypes = pointer, [pointer, pointer, ctypes.c_long, pointer]
+        kind = ctypes.CFUNCTYPE(None, pointer, pointer, ctypes.c_size_t, ctypes.POINTER(ctypes.c_char_p),
+                                ctypes.POINTER(ctypes.c_uint32), pointer)
+        make.restype, make.argtypes = pointer, [pointer, kind, pointer, pointer, ctypes.c_uint64, ctypes.c_double,
+                                                ctypes.c_uint32]
+        callback = kind(lambda _stream, _info, size, paths, flags, _ids: self.events(zip(paths[:size], flags[:size])))
+        made = [text(None, path) for path in [*self.roots, self.home]]
+        if all(made):
+            callbacks = ctypes.addressof(ctypes.c_byte.in_dll(foundation, 'kCFTypeArrayCallBacks'))
+            made.append(array(None, (pointer * len(made))(*made), len(made), callbacks))
+        # When macOS made all of them, the last one is the array.
+        self.ref = pointer(make(None, callback, None, made[-1], FS_SINCE_NOW, 0.0, FS_STREAM) if all(made) else None)
+        for used in filter(None, made):
+            foundation.CFRelease(pointer(used))
+        if not self.ref:
+            raise OSError('FSEventStreamCreate')
+        libc = ctypes.CDLL(None)
+        new_queue = libc.dispatch_queue_create
+        new_queue.restype, new_queue.argtypes = pointer, [ctypes.c_char_p, pointer]
+        queue = pointer(new_queue(b'ty-lsp', None))
+        services.FSEventStreamSetDispatchQueue(self.ref, queue)
+        services.FSEventStreamStart.restype = ctypes.c_bool
+        if not services.FSEventStreamStart(self.ref):  # FSEvents.h allows no Stop now
+            services.FSEventStreamInvalidate(self.ref)
+            services.FSEventStreamRelease(self.ref)
+            libc.dispatch_release(queue)
+            raise OSError('FSEventStreamStart')
+        # callback keeps self. So the stream ends with close() or with the process, not when nothing uses self.
+        self.close = weakref.finalize(self, end_stream, services, self.ref, queue, callback)
+
+    def flush(self, call):
+        getattr(self.services, 'FSEventStreamFlush' + call)(self.ref)
+
+    def events(self, events):
+        """Runs in a thread of macOS for each group of events, (path, flags) each."""
+        with self.news:
+            for path, flags in events:
+                try:
+                    path = path.rstrip(b'/')
+                    if path == self.wanted:
+                        self.reached = path
+                    else:
+                        self.count += flags & FS_SCAN != 0 or self.matters(path, flags)
+                except Exception:  # ctypes would only print it, and a lost event is worse than a scan
+                    self.count += 1
+            self.news.notify_all()
+
+    def matters(self, path, flags):
+        """Whether a scan compares path. True too for a path that is not below a root: it is a root itself, or its
+        spelling is not the one of the root."""
+        if not path.startswith(self.below):
+            # home is no root, and a file in it is a marker of an earlier call or of another relay.
+            return self.home not in (path, os.path.dirname(path))
+        above, name = os.path.split(os.fsdecode(path))
+        return compared(above, self.coverage) and scanned(name, flags & FS_DIR or not flags & (FS_FILE | FS_LINK))
+
+    def caught_up(self):
+        """Whether the events for the changes before this call came, as far as macOS can show it."""
+        if time.monotonic() < self.slow:
+            return False
+        Stream.marker += 1
+        self.wanted = os.path.join(self.home, b'%d-%d' % (os.getpid(), self.marker))
+        try:
+            os.makedirs(self.home, mode=0o700, exist_ok=True)  # macOS removes old temporary directories
+            os.close(os.open(self.wanted, os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600))
+            self.flush('Async')
+            with self.news:
+                came = self.news.wait_for(lambda: self.reached == self.wanted, MARKER_SECS)
+            os.unlink(self.wanted)
+        except OSError:
+            came = False
+        if came:
+            self.flush('Sync')  # the events that macOS has and did not give yet
+        else:
+            self.slow = time.monotonic() + RESCAN_SECS
+        return came
+
+
+class FSEvents(Watch):
+    """The Watch of macOS. One Stream serves the scans one after the other, as long as the roots are the same.
+
+    A marker took 12 ms on the Macs of GitHub, and the scan of 900 paths 6 to 23 ms. A scan also needs no order of
+    events. So after a scan of fewer than MIN_PATHS paths there is no Stream, and the relay scans before each request."""
+
+    stream, small = None, False
+    linked, before = set(), set()  # device and inode of files with, or before with, another hard link; see shared
+
+    def start(self, folders):
+        FSEvents.before, FSEvents.linked = self.linked, set()
+        roots = [true_path(folder) for folder in folders]
+        if self.small or not local_filesystems(roots, mac_mounts):
+            return False
+        if self.stream and self.stream.roots != roots:
+            self.end()
+        try:
+            FSEvents.stream = self.stream or Stream(roots)
+        except (OSError, AttributeError):  # AttributeError: a library without one of the functions
+            return False
+        # A folder that is a link can have had another target when true_path followed it.
+        ready = self.stream.caught_up() and all(look(root) == self.noted[folder]
+                                                for folder, root in zip(folders, roots))
+        self.seen = self.stream.count  # these events are for changes that the scan, which starts now, sees
+        return ready
+
+    def end(self):
+        if self.stream:
+            self.stream.close()
+        FSEvents.stream = None
+
+    def done(self, paths):
+        FSEvents.small = paths < MIN_PATHS
+        if self.small:
+            self.drop()
+            self.end()
+
+    def shared(self, st):
+        """macOS sent no event for the deletion of a file whose other hard link was gone already. So a file that the
+        last scan had here stays here. A file is not here when no scan saw its other link, or when a later scan could
+        not read its directory."""
+        key = st.st_dev, st.st_ino
+        if st.st_nlink > 1 or key in self.before:
+            self.linked.add(key)
+        return key in self.linked
+
+    def event(self):
+        return (self.stream.count != self.seen or not self.stream.caught_up()
+                or self.stream.count != self.seen)
+
+
+WATCH = {'linux': Inotify, 'darwin': FSEvents}.get(sys.platform, Watch)
 
 
 def disk_state(folder, watch):
@@ -618,9 +867,10 @@ class Relay:
         folder. coverage maps each folder, and each path that disk_state could not read, to whether the
         scan read it (see compared). A folder over MAX_WATCHED is compared from then on by its own
         configuration files only: coverage has the folder as not read and those files as read."""
-        state, coverage = {}, {}
-        if folders is None:
-            folders, self.watch = self.folders, Watch(self.folders)
+        state, coverage, whole = {}, {}, folders is None
+        if whole:
+            folders = self.folders
+            self.watch = WATCH([folder for folder in folders if folder not in self.unwatched])
         for folder in folders:
             part, unread = (None, None) if folder in self.unwatched else disk_state(folder, self.watch)
             if part is None:
@@ -641,6 +891,8 @@ class Relay:
                 coverage[folder] = True
             coverage.update(dict.fromkeys(unread, False))
             state.update(part)
+        if whole:
+            self.watch.done(len(state))
         return state, coverage
 
     def changed_files_frames(self):

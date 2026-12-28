@@ -1,11 +1,12 @@
 # ty-lsp
 
-A Claude Code plugin for Python files (`.py` and `.pyi`). Its Python relay runs
-[`ty server`](https://github.com/astral-sh/ty) and passes Language Server Protocol
-messages between Claude Code and ty over standard input and output.
+ty as the Python language server for coding agents: a plugin for Claude Code, a language server for
+opencode, and a read-only MCP server for Codex and other MCP clients. See [Other agents](#other-agents)
+for the last two.
 
-The repository also has a read-only MCP server, `ty-lsp-mcp`, for agents without a language
-server client. See [Other agents](#other-agents).
+A Python relay runs [`ty server`](https://github.com/astral-sh/ty) for `.py` and `.pyi` files and passes
+Language Server Protocol messages between the agent and ty over standard input and output. The MCP
+server uses the same relay.
 
 ## Install
 
@@ -204,16 +205,29 @@ below a workspace folder, the relay warns on stderr and sends the client a `tele
 notification. It then restricts that folder's
 scan to `pyproject.toml` and `ty.toml` directly inside it.
 
-On Linux, the relay puts inotify watches on the directories that the scan reads, and leaves the scan
-out when they report no change since the last one. inotify does not report every change, for example a
-write through a memory map, so the relay also scans when the last scan is 60 seconds old. It scans each
-time, as on macOS, when a directory that it reads got no watch, or when the mount list at the last scan
-had a workspace folder or a mount below it that is not on ext2, ext3, ext4, Btrfs, XFS or tmpfs.
+On Linux and macOS, the relay leaves the scan out when the system reports no change since the last one.
+A system does not report every change, for example a write through a memory map, so the relay also scans
+when the last scan is 60 seconds old. It scans each time on another system, when the system refuses the
+events, or when the mount list at the last scan had a workspace folder within the limit above, or a mount
+below one, that is not on ext2, ext3, ext4, Btrfs, XFS or tmpfs (Linux), or APFS or HFS+ (macOS).
 
-While it leaves scans out, a relay holds one inotify instance and a watch for each directory that the
-scan reads. They count toward the limits that all programs of the user share. When a watch is refused
-because `fs.inotify.max_user_watches` is used up, the relay gives its watches back and scans each time.
-Raise that limit on a host where it is low for the number of directories and sessions.
+**Linux.** The relay uses inotify. While it leaves scans out, it holds one inotify instance and a watch
+for each directory that the scan reads. They count toward the limits that all programs of the user share.
+When a watch is refused because `fs.inotify.max_user_watches` is used up, the relay gives its watches back
+and scans each time. Raise that limit on a host where it is low for the number of directories and sessions.
+
+**macOS.** The relay uses FSEvents, which gives an event some time after the change. So before a request the
+relay makes a small file in `$TMPDIR/ty-lsp-<uid>` and waits up to 0.1 seconds for the event of that file.
+When it does not come in that time, earlier events can be late too, and the relay scans before each request
+for a time. When a scan compares fewer than 1,000 files and directories, the relay scans each time. On GitHub's
+Macs, a scan of 900 took 6 to 23 ms, and the wait took 12 ms. While four programs wrote files all the time, a
+single request sometimes waited 1 second. In a larger workspace, an answer can miss these changes for up to 60
+seconds:
+
+- a change whose event comes after the one of the small file: macOS gives no guarantee for the order;
+- a write to a file that the other program still has open: macOS gives the event when the file is closed;
+- the deletion of a file that had another hard link, when no scan saw that link before it was gone, or when
+  a later scan could not read the directory of the file.
 
 ### Memory limit
 
@@ -235,8 +249,7 @@ systemd user manager is unavailable, the thread writes to stderr. ty keeps
 running, and the cap is not guaranteed. It also warns if it cannot verify
 the scope and limit within five seconds after `busctl` returns while ty is alive.
 The `busctl` of systemd 255 (Ubuntu 24.04) cannot pass a pidfd, so ty ran without the limit there. With
-systemd 259 (Ubuntu 26.04) the limit worked.
-macOS is untested.
+systemd 259 (Ubuntu 26.04) the limit worked. On macOS, ty runs without the limit.
 
 ### Allocator background threads
 
