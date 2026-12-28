@@ -1,0 +1,18 @@
+Store: ty 358, Pyright 358; ty only 0, Pyright only 0
+async_track_time_interval: ty 240, Pyright 240; ty only 0, Pyright only 0
+DataUpdateCoordinator: ty 1551, Pyright 1552; ty only 0, Pyright only 1
+DeviceInfo: ty 2974, Pyright 2974; ty only 0, Pyright only 0
+ConfigEntry: ty 4620, Pyright 4620; ty only 0, Pyright only 0
+HomeAssistant: ty 94129, Pyright 94129; ty only 0, Pyright only 0
+async_create_task: ty 920, Pyright 926; ty only 0, Pyright only 6
+async_add_executor_job: ty 2284, Pyright 2287; ty only 17, Pyright only 20
+runtime_data: ty 5884, Pyright 5887; ty only 2, Pyright only 5
+data: ty 308, Pyright no answer
+name: ty 259, Pyright no answer
+state: ty 5, Pyright no answer
+available: ty 59, Pyright no answer
+is_on: ty 42, Pyright 42; ty only 0, Pyright only 0
+async_turn_on: ty 8, Pyright 8; ty only 0, Pyright only 0
+async_load: ty 3, Pyright 3; ty only 0, Pyright only 0
+native_value: ty 35, Pyright 38; ty only 0, Pyright only 3
+async_setup_entry: ty 1, Pyright 1; ty only 0, Pyright only 0

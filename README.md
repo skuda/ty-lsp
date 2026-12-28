@@ -265,7 +265,7 @@ author's projects use anyway.
 
 On 2026-12-28, both servers did the same 47 operations on
 [home-assistant/core](https://github.com/home-assistant/core) (commit `ea544d48df8`, 21,363 Python
-files, 55 of its 59 core requirements installed). ty 1.5.0 ran through this relay (0.4.0), and Pyright
+files, 59 of its 63 core requirements installed). ty 1.5.0 ran through this relay (0.4.0), and Pyright
 1.1.414 ran as `pyright-langserver --stdio`, each with its default settings. The machine had 8 virtual
 CPUs (AMD EPYC Milan) and 30 GiB of memory, and ran nothing else. The requests of a session went to
 one server process, one after another. A request without an answer after 60 seconds counts as failed,
@@ -300,7 +300,7 @@ group of searches.
   it comes near the heap limit of Node.js, about 4 GiB here.
 
 This is one large project on one machine. The time and memory of small projects, of diagnostics and of
-other settings of Pyright were not measured.
+other settings of Pyright were not measured. See [the benchmark](benchmarks/) for the programs and results.
 
 ## Tests
 

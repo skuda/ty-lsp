@@ -14,7 +14,7 @@ exclude-newer = "7 days"
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-src = ["plugins/ty-lsp", "tests", "checks"]
+src = ["plugins/ty-lsp", "tests", "checks", "benchmarks"]
 extend-include = ["plugins/ty-lsp/bin/ty-lsp-*"]
 
 [tool.ruff.format]
@@ -25,7 +25,7 @@ quote-style = "single"
 select = ["E", "W", "F", "I", "B", "C4", "UP", "ANN", "SIM", "RET", "PLE", "PLW", "RUF", "PGH"]
 
 [tool.ty.src]
-include = ["plugins/ty-lsp/ty_lsp", "plugins/ty-lsp/bin/ty-lsp-mcp", "plugins/ty-lsp/bin/ty-lsp-server", "tests", "checks"]
+include = ["plugins/ty-lsp/ty_lsp", "plugins/ty-lsp/bin/ty-lsp-mcp", "plugins/ty-lsp/bin/ty-lsp-server", "tests", "checks", "benchmarks"]
 
 [tool.ty.environment]
 extra-paths = ["plugins/ty-lsp", "tests"]
