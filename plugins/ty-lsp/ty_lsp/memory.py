@@ -4,7 +4,7 @@ M, G or T suffix, rounded down to whole memory pages; `off` turns the limit off)
 a pidfd, not as a pid number. ty starts the same way whether or not the move works. While the
 relay runs, it writes to stderr when busctl fails, or when the limit does not show in ty's cgroup
 within 5 s after busctl returns. Memory that ty used before the move stays counted in the
-cgroup it started in. The scope sets no MemorySwapMax (README.md, "Memory limit").
+cgroup it started in. The scope sets no MemorySwapMax (docs/design.md, "Memory limit").
 """
 
 import os

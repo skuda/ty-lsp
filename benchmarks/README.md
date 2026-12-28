@@ -26,7 +26,7 @@ It does not measure diagnostic delays. When a server ends early, the program sto
 
 On 2026-12-28 the test ran with relay 0.4.0 on 8 virtual CPUs (AMD EPYC Milan) and 30 GiB of memory.
 `session.py` runs the relay in this checkout. Repeat a session with a new output file to measure a range.
-`python3 benchmarks/report.py benchmarks/results/*.json` prints the [original table](../README.md#comparison-with-pyright).
+`python3 benchmarks/report.py benchmarks/results/*.json` prints the [original table](../docs/comparison.md).
 
 An earlier version of the program, which sent the same requests, wrote these files. The memory is in MiB. The
 times are rounded to 0.01 seconds, so the sum of the 25 small operations can be wrong by up to 0.13 seconds. The
@@ -37,6 +37,6 @@ The saved files omit the lists of places. [answers.txt](results/answers.txt) com
 session of each server. A place is a file, line and column. To compare your full files, use
 `python3 benchmarks/report.py --answers ../bench/ty.json ../bench/pyright.json`.
 
-Two results of the README are not in these files. `--stages medium` repeats the session that began with a search.
+Two results of the comparison are not in these files. `--stages medium` repeats the session that began with a search.
 The test of changes on disk has no program here. Two other numbers come from the log of Pyright: `Found 21363 source
 files`, and the heap limit in `Emptying type cache to avoid heap overflow. Used 3555MB out of 4144MB.`
