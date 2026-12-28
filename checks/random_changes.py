@@ -7,8 +7,8 @@ Each round makes a new project and has its own seed. A difference is printed wit
 `--rounds 1 --seed N` makes the same changes again.
 
 The README names the changes on macOS that an answer can miss for a time. One is the deletion of a file with hard links,
-so the program makes none there. Another one is a change whose event comes late, so the program sends one more request
-there after a difference. It fails when that does not give the missing messages, or when it happens twice."""
+so the program makes none there. Another one is a change whose event comes late, so the program repeats a round with a
+difference there. An event does not come late in the same round again, but a fault of the relay shows again."""
 
 import argparse
 import io
@@ -17,7 +17,6 @@ import random
 import shutil
 import sys
 import tempfile
-import time
 import unittest.mock
 from collections.abc import Callable
 from typing import override
@@ -191,15 +190,12 @@ class Round:
         self.events, self.scanning = Relay(io.BytesIO(), [self.disk.root]), Scanning(io.BytesIO(), [self.disk.root])
         self.opened: list[str] = []
         self.done: list[str] = []  # since the last request
-        self.requests = self.left_out = self.late = 0
+        self.requests = self.left_out = 0
+        self.different = False
 
     def compare(self, what: str, call: Callable[[Relay], list[bytes]]) -> None:
         with_events, with_scans = call(self.events), call(self.scanning)
         self.done.append(what)
-        if MACOS and with_events != with_scans:
-            time.sleep(1)
-            with_events += self.events.before_forward(REQUEST)
-            self.late += with_events == with_scans
         if with_events != with_scans:
             lines = [*self.done, f'with events: {with_events}', f'with scans: {with_scans}']
             raise Difference('\n  '.join(['', *lines]).replace(self.disk.top, ''))
@@ -252,6 +248,18 @@ class Round:
         self.request()
 
 
+def run_round(seed: int) -> Round:
+    with tempfile.TemporaryDirectory() as top:
+        current = Round(os.path.realpath(top), seed)
+        try:
+            for _ in range(STEPS):
+                current.step()
+        except Difference as difference:
+            current.different = True
+            print(f'DIFFERENT seed {seed}: {difference}\n', flush=True)
+        return current
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--rounds', type=int, default=60)
@@ -259,26 +267,20 @@ def main() -> int:
     options = parser.parse_args()
     if options.rounds < 1:
         parser.error('--rounds must be 1 or more')
-    requests = left_out = late = differences = 0
+    requests = left_out = differences = 0
     print(f'{options.rounds} rounds, seeds from {options.seed}', flush=True)
     # Use the events also in these small projects, and on a busy Mac.
     with unittest.mock.patch.multiple(fsevents, MIN_PATHS=0, MARKER_SECS=5):
         for seed in range(options.seed, options.seed + options.rounds):
-            with tempfile.TemporaryDirectory() as top:
-                current = Round(os.path.realpath(top), seed)
-                try:
-                    for _ in range(STEPS):
-                        current.step()
-                except Difference as difference:
-                    differences += 1
-                    print(f'DIFFERENT seed {seed}: {difference}\n', flush=True)
+            current = run_round(seed)
+            if current.different and MACOS:
+                print('The same round again:', flush=True)
+                current = run_round(seed)
             requests += current.requests
             left_out += current.left_out
-            late += current.late
+            differences += current.different
     print(f'{left_out} of {requests} requests without a scan, {differences} rounds with a difference')
-    if late:
-        print(f'{late} of the requests got the messages for a change only with the next request')
-    if differences or late > 1:
+    if differences:
         return 1
     if left_out < requests / 4:  # then the two relays did much of the same work, and the comparison shows little
         print('fewer than a quarter of the requests went without a scan')

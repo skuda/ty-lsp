@@ -92,8 +92,8 @@ def main() -> int:
     options = parser.parse_args()
     faults = read_faults()
     names = [fault.name for fault in faults]
-    if len(set(names)) != len(names):
-        sys.exit('two faults have the same name')
+    if not faults or len(set(names)) != len(names):
+        sys.exit('faults.diff has no faults, or two with the same name')
     if unknown := set(options.names) - set(names):
         parser.error(f'no fault has the name {", ".join(sorted(unknown))}')
     if options.names:
