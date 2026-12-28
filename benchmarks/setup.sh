@@ -25,11 +25,11 @@ curl -fsSL "https://nodejs.org/dist/$node/SHASUMS256.txt" | grep -F "  $archive"
 mkdir node
 tar xf "$archive" --strip-components=1 -C node
 export PATH="$PWD/node/bin:$PATH"
-mkdir pyr
-npm install --prefix pyr "pyright@$pyright"
+mkdir pyright
+npm install --prefix pyright "pyright@$pyright"
 
-uv venv ty15
-uv pip install --python ty15/bin/python "ty==$ty"
+uv venv ty
+uv pip install --python ty/bin/python "ty==$ty"
 cd ha
 uv venv --python "$python" .venv
 # Four packages lack wheels. Pass the constraints separately since the new list is outside ha.

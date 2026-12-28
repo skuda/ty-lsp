@@ -1,6 +1,6 @@
 {
   "server": "ty",
-  "peak_mb": {"light": 131, "medium": 1894, "heavy": 3023, "idle": 2997},
+  "peak_mb": {"light": 131, "medium": 1894, "heavy": 3023},
   "idle_mb": 2951,
   "calls": [
     {"stage": "light", "method": "documentSymbol", "symbol": "light.py", "secs": 0.07, "n": 1, "error": null},

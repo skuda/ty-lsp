@@ -12,14 +12,31 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'plugins/ty-lsp'))
+sys.path.insert(0, str(PLUGIN := Path(__file__).resolve().parents[1] / 'plugins/ty-lsp'))
 
 from ty_lsp.frames import frame, notification, read_frame
-from ty_lsp.messages import Json, Message, Object, Range
-from ty_lsp.uris import to_uri
+from ty_lsp.mcp.lsp import (
+    DEFINITION,
+    DOCUMENT_SYMBOL,
+    HOVER,
+    INCOMING_CALLS,
+    INITIALIZE,
+    PREPARE_CALL_HIERARCHY,
+    REFERENCES,
+    WORKSPACE_SYMBOL,
+    Location,
+)
+from ty_lsp.messages import Json, Message, Object
+from ty_lsp.uris import to_path, to_uri
+
+REQUEST_SECS = 60
+PAUSE_SECS = {'light': 13, 'medium': 3, 'heavy': 3}  # after the operations of a stage, while the memory is still read
+LIST_SECS = 170  # Pyright lists the files in the background. An earlier search gets a short answer without an error.
+IDLE_SECS = 30
 
 CAPABILITIES: Object = {
     'textDocument': {
@@ -34,10 +51,7 @@ CAPABILITIES: Object = {
     'workspace': {'configuration': True, 'workspaceFolders': True, 'symbol': {}},
 }
 
-# Method, file under homeassistant/ (or query), pattern with the symbol in group 1.
-REFERENCES = 'textDocument/references'
-CALLERS = 'callHierarchy/incomingCalls'
-SEARCH = 'workspace/symbol'
+# The method, a file below homeassistant/ or the text of a search, and a pattern with the symbol in group 1.
 type Operation = tuple[str, str, str]
 LIGHT: list[Operation] = []
 for file, patterns in {
@@ -47,10 +61,10 @@ for file, patterns in {
     'config_entries.py': (r'^class (ConfigEntry)\b', r'^class (ConfigFlow)\b'),
     'components/mqtt/sensor.py': (r'^class (MqttSensor)\b', r'^class \w+\(\w+, (\w+)'),
 }.items():
-    LIGHT.append(('textDocument/documentSymbol', file, ''))
+    LIGHT.append((DOCUMENT_SYMBOL, file, ''))
     for pattern in patterns:
-        LIGHT.append(('textDocument/hover', file, pattern))
-        LIGHT.append(('textDocument/definition', file, pattern))
+        LIGHT.append((HOVER, file, pattern))
+        LIGHT.append((DEFINITION, file, pattern))
 
 STAGES: dict[str, list[Operation]] = {
     'light': LIGHT,
@@ -61,10 +75,10 @@ STAGES: dict[str, list[Operation]] = {
         (REFERENCES, 'helpers/device_registry.py', r'^class (DeviceInfo)\b'),
         (REFERENCES, 'config_entries.py', r'^class (ConfigEntry)\b'),
         (REFERENCES, 'core.py', r'^class (HomeAssistant)\b'),
-        (CALLERS, 'helpers/aiohttp_client.py', r'^def (async_get_clientsession)\b'),
-        (CALLERS, 'helpers/event.py', r'^def (async_track_time_interval)\b'),
-        (SEARCH, 'DataUpdateCoordinator', ''),
-        (SEARCH, 'HueLight', ''),
+        (INCOMING_CALLS, 'helpers/aiohttp_client.py', r'^def (async_get_clientsession)\b'),
+        (INCOMING_CALLS, 'helpers/event.py', r'^def (async_track_time_interval)\b'),
+        (WORKSPACE_SYMBOL, 'DataUpdateCoordinator', ''),
+        (WORKSPACE_SYMBOL, 'HueLight', ''),
     ],
     'heavy': [
         (REFERENCES, 'core.py', r'^    def (async_create_task)\b'),
@@ -81,6 +95,28 @@ STAGES: dict[str, list[Operation]] = {
         (REFERENCES, 'components/hue/light.py', r'^async def (async_setup_entry)\b'),
     ],
 }
+
+
+type Place = tuple[str, int, int]
+
+
+class Call(TypedDict):
+    stage: str
+    method: str
+    symbol: str
+    secs: float
+    n: int  # the number of results
+    error: str | None
+    places: NotRequired[list[Place]]  # of a search for references
+
+
+class Session(TypedDict):
+    """The file that this program writes. The memory is in MiB."""
+
+    server: str
+    peak_mb: dict[str, int]
+    idle_mb: int
+    calls: list[Call]
 
 
 def memory_mb(pid: int) -> float:
@@ -109,11 +145,6 @@ def memory_mb(pid: int) -> float:
     return kb / 1024
 
 
-class Location(TypedDict):
-    uri: str
-    range: Range
-
-
 class Client:
     def __init__(self, process: subprocess.Popen[bytes], root: Path) -> None:
         self.process = process
@@ -132,7 +163,7 @@ class Client:
             'capabilities': CAPABILITIES,
             'workspaceFolders': [{'uri': uri, 'name': 'core'}],
         }
-        reply, _ = self.request('initialize', params)
+        reply, _ = self.request(INITIALIZE, params)
         if 'error' in reply:
             sys.exit(f'initialize failed: {reply["error"]}')
         self.send(notification('initialized', {}))
@@ -147,9 +178,11 @@ class Client:
         assert self.process.stdout is not None
         try:
             while True:
-                _, msg = read_frame(self.process.stdout)
-                if msg is None:
+                raw, msg = read_frame(self.process.stdout)
+                if raw is None:
                     return
+                if msg is None:
+                    continue
                 params = msg.get('params') or {}
                 if 'method' in msg and 'id' in msg:
                     result: Json = None
@@ -157,23 +190,23 @@ class Client:
                         result = [None] * len(cast(list[Json], params['items']))
                     self.send(frame({'jsonrpc': '2.0', 'id': msg['id'], 'result': result}))
                 elif msg.get('method') == 'window/logMessage':
-                    if re.match(r'Found \d+ source file|No source', str(params['message'])):
+                    if re.match(r'Found \d+ source file', str(params['message'])):
                         self.listed.set()
                 elif 'id' in msg:
                     self.replies.put(msg)
         finally:
             self.replies.put(None)
 
-    def request(self, method: str, params: Object | None) -> tuple[Message, float]:
+    def request(self, method: str, params: Object) -> tuple[Message, float]:
         self.number += 1
         start = time.monotonic()
         self.send(frame({'jsonrpc': '2.0', 'id': self.number, 'method': method, 'params': params}))
         while True:
             try:
-                reply = self.replies.get(timeout=max(0, start + 60 - time.monotonic()))
+                reply = self.replies.get(timeout=max(0, start + REQUEST_SECS - time.monotonic()))
             except queue.Empty:
                 self.send(notification('$/cancelRequest', {'id': self.number}))
-                reply = Message(error={'message': 'no answer in 60 s'})
+                reply = Message(error={'message': f'no answer in {REQUEST_SECS} s'})
                 break
             if reply is None:
                 sys.exit(f'Server ended during {method}')
@@ -181,114 +214,103 @@ class Client:
                 break
         return reply, time.monotonic() - start
 
-    def operation(self, stage: str, method: str, name: str, pattern: str) -> dict[str, object]:
-        params: Object
-        if method == SEARCH:
-            symbol = name
-            params = {'query': name}
-        else:
-            path = self.root / 'homeassistant' / name
-            text = path.read_text(encoding='utf-8')
-            uri = to_uri(str(path))
-            if uri not in self.opened:
-                self.opened.add(uri)
-                doc = {'uri': uri, 'languageId': 'python', 'version': 1, 'text': text}
-                self.send(notification('textDocument/didOpen', {'textDocument': doc}))
-            params = {'textDocument': {'uri': uri}}
-            symbol = path.name
-            if pattern:
-                match = re.search(pattern, text, re.MULTILINE)
-                if not match:
-                    sys.exit(f'{path}: no match for {pattern}')
-                symbol = match[1]
-                before = text[: match.start(1)]
-                params['position'] = {'line': before.count('\n'), 'character': len(before.rpartition('\n')[2])}
-            if method == REFERENCES:
-                params['context'] = {'includeDeclaration': True}
+    def locate(self, name: str, pattern: str) -> tuple[str, Object]:
+        """Open a file, and return its symbol and the parameters of a request about it."""
+        path = self.root / 'homeassistant' / name
+        text = path.read_text(encoding='utf-8')
+        uri = to_uri(str(path))
+        if uri not in self.opened:
+            self.opened.add(uri)
+            doc = {'uri': uri, 'languageId': 'python', 'version': 1, 'text': text}
+            self.send(notification('textDocument/didOpen', {'textDocument': doc}))
+        if not pattern:
+            return path.name, {'textDocument': {'uri': uri}}
+        match = re.search(pattern, text, re.MULTILINE)
+        if not match:
+            sys.exit(f'{path}: no match for {pattern}')
+        before = text[: match.start(1)]
+        position = {'line': before.count('\n'), 'character': len(before.rpartition('\n')[2])}
+        return str(match[1]), {'textDocument': {'uri': uri}, 'position': position}
 
-        if method == CALLERS:
-            reply, secs = self.request('textDocument/prepareCallHierarchy', params)
+    def operation(self, stage: str, method: str, name: str, pattern: str) -> Call:
+        if method == WORKSPACE_SYMBOL:
+            symbol = name
+            params: Object = {'query': name}
+        else:
+            symbol, params = self.locate(name, pattern)
+        if method == REFERENCES:
+            params['context'] = {'includeDeclaration': True}
+        if method == INCOMING_CALLS:
+            reply, secs = self.request(PREPARE_CALL_HIERARCHY, params)
             items = reply.get('result')
             if isinstance(items, list) and items:
                 reply, more = self.request(method, {'item': items[0]})
                 secs += more
         else:
             reply, secs = self.request(method, params)
-        result = reply.get('result')
-        call: dict[str, object] = {
-            'stage': stage,
-            'method': method.split('/')[1],
-            'symbol': symbol,
-            'secs': round(secs, 2),
-            'n': len(result) if isinstance(result, list) else int(bool(result)),
-            'error': reply.get('error'),
-        }
+        result, error = reply.get('result'), reply.get('error')
+        call = Call(
+            stage=stage,
+            method=method.split('/')[1],
+            symbol=symbol,
+            secs=round(secs, 4),
+            n=len(result) if isinstance(result, list) else int(bool(result)),
+            error=str(error['message']) if error else None,
+        )
         if method == REFERENCES:
-            places = set[tuple[str, int, int]]()
-            prefix = to_uri(str(self.root)) + '/'
-            for location in cast(list[Location], result or []):
-                start = location['range']['start']
-                places.add((location['uri'].removeprefix(prefix), start['line'], start['character']))
-            call['places'] = sorted(places)
+            starts = [(to_path(place['uri']), place['range']['start']) for place in cast(list[Location], result or [])]
+            root = f'{self.root}/'
+            call['places'] = sorted({(path.removeprefix(root), at['line'], at['character']) for path, at in starts})
         return call
 
 
-def measure(client: Client, server: str, stages: list[str]) -> dict[str, object]:
-    calls: list[dict[str, object]] = []
+def measure(client: Client, server: str, stages: list[str]) -> Session:
+    calls: list[Call] = []
     peaks: dict[str, int] = {}
     stop = threading.Event()
     stage = stages[0]
 
     def sample() -> None:
         while not stop.is_set():
-            mb = round(memory_mb(client.process.pid))
-            peaks[stage] = max(peaks.get(stage, 0), mb)
+            now = stage
+            peaks[now] = max(peaks.get(now, 0), round(memory_mb(client.process.pid)))
             stop.wait(0.5)
 
-    sampler = threading.Thread(target=sample)
-    sampler.start()
-    try:
-        for stage in stages:
-            for operation in STAGES[stage]:
-                call = client.operation(stage, *operation)
-                calls.append(call)
-                print(stage, call['method'], call['symbol'], call['secs'], call['error'] or '', flush=True)
-            time.sleep(3)
-            if stage == 'light' and stage != stages[-1]:
-                time.sleep(10)
-                if server == 'pyright':
-                    client.listed.wait(170)
-        stage = 'idle'
-        time.sleep(30)
-        idle = round(memory_mb(client.process.pid))
-    finally:
-        stop.set()
-        sampler.join()
-    return {'server': server, 'peak_mb': peaks, 'idle_mb': idle, 'calls': calls}
+    with ThreadPoolExecutor(1) as pool:
+        sampler = pool.submit(sample)
+        try:
+            for stage in stages:
+                for operation in STAGES[stage]:
+                    call = client.operation(stage, *operation)
+                    calls.append(call)
+                    print(stage, call['method'], call['symbol'], call['secs'], call['error'] or '', flush=True)
+                time.sleep(PAUSE_SECS[stage])
+                if stage == 'light' and server == 'pyright' and not client.listed.wait(LIST_SECS):
+                    sys.exit('Pyright did not list the source files')
+        finally:
+            stop.set()
+        sampler.result()  # raises the error that ended the sampler
+    time.sleep(IDLE_SECS)
+    return Session(server=server, peak_mb=peaks, idle_mb=round(memory_mb(client.process.pid)), calls=calls)
 
 
-def run(directory: Path, server: str, stages: list[str]) -> dict[str, object]:
-    root = (directory / 'ha').resolve()
+def run(directory: Path, server: str, stages: list[str]) -> Session:
+    root = directory / 'ha'
     env = {k: v for k, v in os.environ.items() if not k.startswith('TY_LSP_') and k != 'PYTHONPATH'}
     env.update(VIRTUAL_ENV=str(root / '.venv'), PATH=f'{root}/.venv/bin:{directory}/node/bin:{env["PATH"]}')
     if server == 'ty':
-        env['TY_LSP_BIN'] = str(directory / 'ty15/bin/ty')
-        command = [str(Path(__file__).resolve().parents[1] / 'plugins/ty-lsp/bin/ty-lsp-server')]
+        env['TY_LSP_BIN'] = str(directory / 'ty/bin/ty')
+        command = [str(PLUGIN / 'bin/ty-lsp-server')]
     else:
-        command = [str(directory / 'pyr/node_modules/.bin/pyright-langserver'), '--stdio']
-    with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
-        try:
-            client = Client(process, root)
-            result = measure(client, server, stages)
-            client.request('shutdown', None)
-            client.send(frame({'jsonrpc': '2.0', 'method': 'exit'}))
-            process.wait(15)
-            return result
-        except BrokenPipeError:
-            sys.exit('Server ended before the session finished')
-        finally:
-            if process.poll() is None:
-                process.kill()
+        command = [str(directory / 'pyright/node_modules/.bin/pyright-langserver'), '--stdio']
+    try:
+        with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+            try:
+                return measure(Client(process, root), server, stages)
+            finally:
+                process.kill()  # ty ends with the relay
+    except BrokenPipeError:
+        sys.exit('Server ended before the session finished')
 
 
 def main() -> int:
@@ -300,10 +322,8 @@ def main() -> int:
     args = parser.parse_args()
     if not sys.platform.startswith('linux'):
         parser.error('memory sampling requires Linux')
-    if len(set(args.stages)) != len(args.stages):
-        parser.error('specify each stage at most once')
-    result = run(args.directory.resolve(), args.server, args.stages)
-    args.output.write_text(json.dumps(result) + '\n')
+    session = run(args.directory.resolve(), args.server, [stage for stage in STAGES if stage in args.stages])
+    args.output.write_text(json.dumps(session) + '\n')
     return 0
 
 

@@ -1,60 +1,84 @@
+import contextlib
 import io
 import subprocess
 import sys
-import tempfile
+import textwrap
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
+from typing import override
 from unittest.mock import patch
 
-from support import FAKE_IO
+from support import FAKE_IO, Tree, write
 
-sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(BENCHMARKS := Path(__file__).resolve().parents[1] / 'benchmarks'))
 
-from benchmarks import session
+import session
+from ty_lsp.mcp.lsp import REFERENCES
+
+STORE = (REFERENCES, 'helpers/storage.py', r'^class (Store)\b')
+
+# It answers a search with the place that the request names. The answer for a line 0 comes only after the client
+# has cancelled the request.
+SERVER = FAKE_IO + textwrap.dedent("""\
+    while True:
+        msg = read()
+        if msg['method'] == '$/cancelRequest':
+            send({'id': msg['params']['id'], 'result': None})
+        elif msg['method'] == 'initialize':
+            send({'id': msg['id'], 'result': {}})
+        elif msg['method'] == 'textDocument/references':
+            params = msg['params']
+            assert params['context']['includeDeclaration']
+            if params['position']['line']:
+                place = {'uri': params['textDocument']['uri'], 'range': {'start': params['position']}}
+                send({'id': msg['id'], 'result': [place]})
+""")
 
 
-class TestBenchmarks(unittest.TestCase):
+class TestResults(unittest.TestCase):
     def test_table_in_readme(self) -> None:
-        files = sorted((ROOT / 'benchmarks/results').glob('*.json'))
-        table = subprocess.check_output([sys.executable, ROOT / 'benchmarks/report.py', *files], text=True)
-        self.assertIn(table, (ROOT / 'README.md').read_text())
+        files = sorted((BENCHMARKS / 'results').glob('*.json'))
+        table = subprocess.check_output([sys.executable, BENCHMARKS / 'report.py', *files], text=True)
+        self.assertIn(table, (BENCHMARKS.parent / 'README.md').read_text())
 
-    def test_search_before_the_light_stage(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            server = root / 'pyr/node_modules/.bin/pyright-langserver'
-            server.parent.mkdir(parents=True)
-            server.write_text(
-                FAKE_IO
-                + """
-while True:
-    msg = read()
-    if msg['method'] == 'exit':
-        sys.exit(0)
-    if 'id' not in msg:
-        continue
-    result = None
-    if msg['method'] == 'textDocument/references':
-        params = msg['params']
-        assert params['context']['includeDeclaration']
-        result = [{'uri': params['textDocument']['uri'], 'range': {'start': params['position']}}]
-    send({'id': msg['id'], 'result': result})
-"""
-            )
-            server.chmod(0o755)
-            source = root / 'ha/homeassistant/helpers/storage.py'
-            source.parent.mkdir(parents=True)
-            source.write_text('\nclass Store: pass\n')
-            with (
-                patch.dict(session.STAGES, medium=session.STAGES['medium'][:1]),
-                patch.object(session.time, 'sleep'),
-                patch.object(session, 'memory_mb', return_value=64),
-                redirect_stdout(io.StringIO()),
-            ):
-                result = session.run(root, 'pyright', ['medium'])
-            self.assertEqual(result['idle_mb'], 64)
-            calls = result['calls']
-            assert isinstance(calls, list)
-            self.assertEqual(calls[0]['symbol'], 'Store')
-            self.assertEqual(calls[0]['places'], [('homeassistant/helpers/storage.py', 1, 6)])
+
+class TestSession(Tree):
+    @override
+    def setUp(self) -> None:
+        super().setUp()
+        self.server = self.fake_ty(SERVER, self.p('pyright/node_modules/.bin/pyright-langserver'))
+        write(self.p('ha/homeassistant/helpers/storage.py'), 'first = 1\nclass Store: pass\n')
+        self.enterContext(patch.dict(session.STAGES, medium=[STORE]))
+        self.enterContext(patch.object(session.time, 'sleep'))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.memory = self.enterContext(patch.object(session, 'memory_mb', return_value=64))
+
+    def run_session(self) -> session.Session:
+        return session.run(Path(self.root), 'pyright', ['medium'])
+
+    def test_a_session_without_the_light_stage(self) -> None:
+        result = self.run_session()
+        self.assertEqual((result['peak_mb'], result['idle_mb']), ({'medium': 64}, 64))
+        self.assertEqual([call['symbol'] for call in result['calls']], ['Store'])
+        self.assertEqual(result['calls'][0].get('places'), [('homeassistant/helpers/storage.py', 1, 6)])
+
+    def test_a_late_answer_does_not_go_to_the_next_request(self) -> None:
+        with subprocess.Popen([self.server], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+            self.addCleanup(process.kill)
+            client = session.Client(process, Path(self.p('ha')))
+            with patch.object(session, 'REQUEST_SECS', 0):
+                late = client.operation('medium', REFERENCES, 'helpers/storage.py', '^(first)')
+            call = client.operation('medium', *STORE)
+            process.kill()
+        self.assertEqual((late['error'], late['n']), ('no answer in 0 s', 0))
+        self.assertEqual((call['error'], call['n']), (None, 1))
+
+    def test_a_failed_read_of_the_memory_ends_the_session(self) -> None:
+        self.memory.side_effect = PermissionError
+        with self.assertRaises(PermissionError):
+            self.run_session()
+
+    def test_a_server_that_ends_is_reported(self) -> None:
+        self.fake_ty(FAKE_IO + "send({'id': read()['id'], 'result': {}})\n", self.server)
+        with self.assertRaisesRegex(SystemExit, 'Server ended'):
+            self.run_session()

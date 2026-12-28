@@ -28,7 +28,7 @@ select = ["E", "W", "F", "I", "B", "C4", "UP", "ANN", "SIM", "RET", "PLE", "PLW"
 include = ["plugins/ty-lsp/ty_lsp", "plugins/ty-lsp/bin/ty-lsp-mcp", "plugins/ty-lsp/bin/ty-lsp-server", "tests", "checks", "benchmarks"]
 
 [tool.ty.environment]
-extra-paths = ["plugins/ty-lsp", "tests"]
+extra-paths = ["plugins/ty-lsp", "tests", "benchmarks"]
 
 [tool.ty.rules]
 all = "error"

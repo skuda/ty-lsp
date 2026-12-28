@@ -8,34 +8,20 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import NotRequired, TypedDict
 
-STAGES = {
-    'light': ('25 small operations (hover, definition, symbols of a file)', 'small operations'),
-    'medium': (
-        '10 searches (references and callers of classes and functions, symbols of the workspace)',
-        '10 searches',
-    ),
-    'heavy': ('12 searches for references of common names (such as `data`, `name`, `state`)', '12 searches'),
-}
+from session import STAGES, Place, Session
 
-type Place = tuple[str, int, int]
-
-
-class Call(TypedDict):
-    stage: str
-    method: str
-    symbol: str
-    secs: float
-    error: object
-    places: NotRequired[list[Place] | None]
-
-
-class Session(TypedDict):
-    server: str
-    calls: list[Call]
-    peak_mb: dict[str, int]
-    idle_mb: int
+light, medium, heavy = (len(operations) for operations in STAGES.values())
+ROWS = (
+    f'Time of {light} small operations (hover, definition, symbols of a file)',
+    f'Time of {medium} searches (references and callers of classes and functions, symbols of the workspace)',
+    f'Time of {heavy} searches for references of common names (such as `data`, `name`, `state`)',
+    'Failed requests',
+    'Peak memory, small operations',
+    f'Peak memory, {medium} searches',
+    f'Peak memory, {heavy} searches',
+    'Memory 33 seconds after the last request',
+)
 
 
 def span(values: list[float], unit: str) -> str:
@@ -49,6 +35,8 @@ def span(values: list[float], unit: str) -> str:
 
 
 def column(sessions: list[Session]) -> list[str]:
+    if not sessions:
+        return ['-'] * len(ROWS)
     times, peaks = [], []
     for stage in STAGES:
         runs = [s for s in sessions if stage in s['peak_mb']]
@@ -60,16 +48,12 @@ def column(sessions: list[Session]) -> list[str]:
 
 
 def table(sessions: list[Session]) -> None:
-    labels = [
-        *(f'Time of {time}' for time, _ in STAGES.values()),
-        'Failed requests',
-        *(f'Peak memory, {peak}' for _, peak in STAGES.values()),
-        'Memory 33 seconds after the last request',
-    ]
+    if len({tuple(s['peak_mb']) for s in sessions}) > 1:
+        sys.exit('The sessions have different stages')
     ty, pyright = (column([s for s in sessions if s['server'] == server]) for server in ('ty', 'pyright'))
     print('| | ty and the relay | Pyright |')
     print('| --- | --- | --- |')
-    for row in zip(labels, ty, pyright, strict=True):
+    for row in zip(ROWS, ty, pyright, strict=True):
         print('|', ' | '.join(row), '|')
 
 
@@ -79,21 +63,24 @@ def references(session: Session) -> dict[str, set[Place] | None]:
         if call['method'] == 'references':
             if 'places' not in call:
                 sys.exit('--answers needs full session files with places')
-            places = {tuple(place) for place in call['places'] or []}
-            answers[call['symbol']] = None if call['error'] else places
+            answers[call['symbol']] = None if call['error'] else {tuple(place) for place in call['places']}
     return answers
+
+
+def count(places: set[Place] | None) -> str:
+    return 'no answer' if places is None else str(len(places))
 
 
 def compare(ty: Session, pyright: Session) -> None:
     left, right = references(ty), references(pyright)
-    if left.keys() != right.keys():
+    if not left or left.keys() != right.keys():
         sys.exit('The two sessions need the same reference searches')
     for symbol, a in left.items():
         b = right[symbol]
-        counts = f'ty {len(a) if a is not None else "no answer"}, Pyright {len(b) if b is not None else "no answer"}'
+        line = f'{symbol}: ty {count(a)}, Pyright {count(b)}'
         if a is not None and b is not None:
-            counts += f'; ty only {len(a - b)}, Pyright only {len(b - a)}'
-        print(f'{symbol}: {counts}')
+            line += f'; ty only {len(a - b)}, Pyright only {len(b - a)}'
+        print(line)
 
 
 def main() -> int:

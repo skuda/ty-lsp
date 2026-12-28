@@ -1,6 +1,6 @@
 {
   "server": "pyright",
-  "peak_mb": {"light": 501, "medium": 4023, "heavy": 4056, "idle": 3810},
+  "peak_mb": {"light": 501, "medium": 4023, "heavy": 4056},
   "idle_mb": 3810,
   "calls": [
     {"stage": "light", "method": "documentSymbol", "symbol": "light.py", "secs": 0.5, "n": 1, "error": null},
