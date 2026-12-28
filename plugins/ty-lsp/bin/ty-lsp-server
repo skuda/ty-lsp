@@ -506,8 +506,8 @@ class Stream:
 class FSEvents(Watch):
     """The Watch of macOS. One Stream serves the scans one after the other, as long as the roots are the same.
 
-    A marker takes about as long as the scan of MIN_PATHS paths (measured on two Macs). So after a scan of fewer paths
-    there is no Stream, and the relay scans before each request."""
+    A marker took 12 ms on the Macs of GitHub, and the scan of 900 paths 6 to 23 ms. A scan also needs no order of
+    events. So after a scan of fewer than MIN_PATHS paths there is no Stream, and the relay scans before each request."""
 
     stream, small = None, False
     linked, before = set(), set()  # device and inode of files with, or before with, another hard link; see shared
