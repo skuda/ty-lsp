@@ -1,0 +1,273 @@
+--- files.py
+@@ inode not in fingerprint
+-    return file_key(st) or (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode))
++    return file_key(st) or (st.st_dev, stat.S_IFMT(st.st_mode))
+@@ type not in fingerprint
+-    return file_key(st) or (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode))
++    return file_key(st) or (st.st_dev, st.st_ino)
+@@ errno lost
+-        return error.errno
++        return None
+@@ skipped names count
+-    return not skipped(name) and bool(directory or compared_name(name))
++    return bool(directory or compared_name(name))
+@@ events: files do not count
+-    return not skipped(name) and bool(directory or compared_name(name))
++    return not skipped(name) and bool(directory)
+@@ each file counts
+-    return not skipped(name) and bool(directory or compared_name(name))
++    return not skipped(name)
+--- relay.py
+@@ unknown path counts as held
+-                    self.held = self.held or not unknown
++                    self.held = True
+@@ over limit stays sure
+-                    self.watch.drop()  # the next scan needs no watches below folder
++                    pass  # the next scan needs no watches below folder
+@@ over limit config not noted
+-                    self.watch.noted[path], coverage[path] = look(path), True
++                    coverage[path] = True
+@@ never skip the scan
+-        if not self.watch.changed():
+-            return []
+@@ old watch kept
+-        self.watch = WATCH([folder for folder in self.folders if folder not in self.unwatched])
++        self.watch = getattr(self, 'watch', None) or WATCH(self.folders)
+@@ held deletion forgets
+-                    self.held = self.held or not unknown
+@@ held never ends
+-        self.held = False
+@@ close does not drop
+-            if self.held:  # the next scan can report the deletion now
+-                self.watch.drop()
+@@ each close drops
+-            if self.held:  # the next scan can report the deletion now
++            if True:  # the next scan can report the deletion now
+@@ project add stays sure
+-        self.watch.drop()  # it was made without this folder
+@@ folder over the limit in the stream
+-        self.watch = WATCH([folder for folder in self.folders if folder not in self.unwatched])
++        self.watch = WATCH(self.folders)
+--- scan.py
+@@ read error stays sure
+             except OSError:
+-                watch.drop()
+@@ entry error stays sure
+-                            watch.drop()
++                            pass
+@@ entry permission drops
+-                        if not isinstance(error, PermissionError) and e.path not in watch.noted:
++                        if e.path not in watch.noted:
+@@ noted entry drops
+-                        if not isinstance(error, PermissionError) and e.path not in watch.noted:
++                        if not isinstance(error, PermissionError):
+@@ closed folder stays sure
+-            if d == folder or not isinstance(error, PermissionError):
++            if not isinstance(error, PermissionError):
+@@ closed directory drops
+-            if d == folder or not isinstance(error, PermissionError):
++            if True:
+@@ other errors stay sure
+-            if d == folder or not isinstance(error, PermissionError):
++            if d == folder:
+@@ no watch
+-            watch.add(d)
+@@ watch before open
+         d = stack.pop()
++        watch.add(d)
+--- watch/common.py
+@@ folders not noted
+         self.sure = self.start(folders)
++        self.noted = {}
+@@ entry error not noted
+-                self.noted[entry.path] = error.errno
++                pass
+@@ hard link not noted
+-        return st.st_nlink > 1
++        return False
+@@ symlink not noted
+-        if entry.is_symlink() or self.shared(st):
++        if self.shared(st):
+@@ noted not compared
+-            or any(look(path) != seen for path, seen in self.noted.items())
+@@ no rescan
+-            or time.monotonic() - self.made > RESCAN_SECS
+@@ made never set
+-        self.made = time.monotonic()
++        self.made = float('-inf')
+@@ events ignored
+-            or self.event()
+@@ mounts below ignored
+-        if not above or not LOCAL_FILESYSTEMS.issuperset([points[max(above, key=len)], *below]):
++        if not above or not LOCAL_FILESYSTEMS.issuperset([points[max(above, key=len)]]):
+@@ shortest mount
+-        if not above or not LOCAL_FILESYSTEMS.issuperset([points[max(above, key=len)], *below]):
++        if not above or not LOCAL_FILESYSTEMS.issuperset([points[min(above, key=len)], *below]):
+@@ malformed line
+-    except (OSError, IndexError):
++    except OSError:
+--- watch/fsevents.py
+@@ scan flags ignored
+-                        self.count += flags & FS_SCAN != 0 or self.matters(path, flags)
++                        self.count += self.matters(path, flags)
+@@ event error lost
+-                    self.count += 1
++                    pass
+@@ home is a change
+-            return self.home not in (path, os.path.dirname(path))
++            return self.home != os.path.dirname(path)
+@@ markers are a change
+-            return self.home not in (path, os.path.dirname(path))
++            return self.home != path
+@@ all at the markers ignored
+-        if not path.startswith(self.below):
++        if os.path.dirname(path) == self.home or not path.startswith(self.below):
+@@ unknown path ignored
+-            return self.home not in (path, os.path.dirname(path))
++            return False
+@@ path above ignored
+-        return compared(above, self.coverage) and scanned(name, flags & FS_DIR or not flags & (FS_FILE | FS_LINK))
++        return scanned(name, flags & FS_DIR or not flags & (FS_FILE | FS_LINK))
+@@ event without type ignored
+-        return compared(above, self.coverage) and scanned(name, flags & FS_DIR or not flags & (FS_FILE | FS_LINK))
++        return compared(above, self.coverage) and scanned(name, flags & FS_DIR)
+@@ directory ignored
+-        return compared(above, self.coverage) and scanned(name, flags & FS_DIR or not flags & (FS_FILE | FS_LINK))
++        return compared(above, self.coverage) and scanned(name, not flags & (FS_FILE | FS_LINK))
+@@ slow not kept
+-            self.slow = time.monotonic() + RESCAN_SECS
++            pass
+@@ marker not awaited
+-                came = self.news.wait_for(lambda: self.reached == self.wanted, MARKER_SECS)
++                came = True
+@@ marker number reused
+-        Stream.marker += 1
++        Stream.marker = 1
+@@ marker file stays
+-            os.unlink(self.wanted)
+@@ marker directory not made again
+-            os.makedirs(self.home, mode=0o700, exist_ok=True)  # macOS removes old temporary directories
++            pass  # macOS removes old temporary directories
+@@ link followed
+-            os.close(os.open(self.wanted, os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600))
++            os.close(os.open(self.wanted, os.O_CREAT | os.O_CLOEXEC, 0o600))
+@@ no last flush
+-            self.flush('Sync')  # the events that macOS has and did not give yet
++            pass  # the events that macOS has and did not give yet
+@@ stream kept for other roots
+-        if self.stream and self.stream.roots != roots:
++        if False:
+@@ folders compared, not roots
+-        roots = [true_path(folder) for folder in folders]
++        roots = [os.fsencode(folder) for folder in folders]
+@@ old stream not closed
+-            self.stream.close()
++            pass
+@@ new stream each scan
+-        if self.stream and self.stream.roots != roots:
++        if self.stream is not None:
+@@ seen before the marker
++        self.seen = stream.count  # these events are for changes that the scan, which starts now, sees
+         ready = stream.caught_up() and all(
+             look(root) == self.noted[folder] for folder, root in zip(folders, roots, strict=True)
+         )
+-        self.seen = stream.count  # these events are for changes that the scan, which starts now, sees
+@@ target of a link not checked
+-        ready = stream.caught_up() and all(
++        ready = stream.caught_up()
+-            look(root) == self.noted[folder] for folder, root in zip(folders, roots, strict=True)
+-        )
+@@ the link checked, not the target
+-            look(root) == self.noted[folder] for folder, root in zip(folders, roots, strict=True)
++            look(folder) == self.noted[folder] for folder, root in zip(folders, roots, strict=True)
+@@ event without catch-up
+-        return stream is None or stream.count != self.seen or not stream.caught_up() or stream.count != self.seen
++        return stream is None or stream.count != self.seen
+@@ event without the last count
+-        return stream is None or stream.count != self.seen or not stream.caught_up() or stream.count != self.seen
++        return stream is None or stream.count != self.seen or not stream.caught_up()
+@@ event without the first count
+-        return stream is None or stream.count != self.seen or not stream.caught_up() or stream.count != self.seen
++        return stream is None or not stream.caught_up() or stream.count != self.seen
+@@ small workspace gets markers
+-        FSEvents.small = paths < MIN_PATHS
++        FSEvents.small = False
+@@ small stays small
+-        FSEvents.small = paths < MIN_PATHS
++        FSEvents.small = self.small or paths < MIN_PATHS
+@@ small keeps the watch
+-        if self.small:
+-            self.drop()
+-            self.end()
+@@ small keeps the stream
+             self.drop()
+-            self.end()
+@@ linked not kept
+-        if st.st_nlink > 1 or key in self.before:
++        if st.st_nlink > 1:
+@@ linked grows
+-        FSEvents.before, FSEvents.linked = self.linked, set()
++        FSEvents.before = self.linked
+--- watch/inotify.py
+@@ no fs check
+-        if self.full or not local_filesystems(folders, linux_mounts):
++        if self.full:
+@@ full ignored
+-        if self.full or not local_filesystems(folders, linux_mounts):
++        if not local_filesystems(folders, linux_mounts):
+@@ add failure ignored
+-            self.drop()
+@@ ENOSPC not kept
+-            Inotify.full = ctypes.get_errno() == errno.ENOSPC
+@@ any errno is full
+-            Inotify.full = ctypes.get_errno() == errno.ENOSPC
++            Inotify.full = True
+@@ drop keeps the watches
+-            self.close()
+@@ drop stays sure
++            pass
+-            self.sure = False
+-            self.close()
+@@ unnamed ignored
+-            if not name or scanned(name, mask & IN_ISDIR):
++            if name and scanned(name, mask & IN_ISDIR):
+@@ directories do not count
+-            if not name or scanned(name, mask & IN_ISDIR):
++            if not name or scanned(name, 0):
+@@ full buffer is quiet
+-        return len(data) > EVENTS_SIZE - 272  # more events can wait: one has 16 bytes and a name of up to 256
++        return False  # more events can wait: one has 16 bytes and a name of up to 256
+@@ any event scans
+-        return len(data) > EVENTS_SIZE - 272  # more events can wait: one has 16 bytes and a name of up to 256
++        return True  # more events can wait: one has 16 bytes and a name of up to 256
+@@ no events for writes
+-IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
++IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x4 | 0x40 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
+@@ no events for changes of the mode or the times
+-IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
++IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x40 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
+@@ no events for files moved away
+-IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
++IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
+@@ no events for files moved in
+-IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
++IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x100 | 0x200, 0x1000000, 0x40000000
+@@ no events for new files
+-IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
++IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x200, 0x1000000, 0x40000000
+@@ no events for deleted files
+-IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x100 | 0x200, 0x1000000, 0x40000000
++IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x100, 0x1000000, 0x40000000
+--- watch/mounts.py
+@@ no octal
+-            point = re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m[1], 8)]), left.split(b' ')[4])
++            point = re.sub(rb'\\([0-7]{3})', lambda m: m[0], left.split(b' ')[4])
+@@ split on any space
+-            point = re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m[1], 8)]), left.split(b' ')[4])
++            point = re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m[1], 8)]), left.split()[4])
+@@ full mount list used
+-    return {m.point: m.kind for m in found[:count]} if 0 < count < len(found) else {}
++    return {m.point: m.kind for m in found[:count]} if 0 < count else {}
+@@ size of the mount list not checked
+-    return {m.point: m.kind for m in found[:count]} if 0 < count < len(found) else {}
++    return {m.point: m.kind for m in found[:count]} if count < len(found) else {}

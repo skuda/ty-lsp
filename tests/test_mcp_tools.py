@@ -293,6 +293,30 @@ class TestWithTy(Tree):
         self.assertEqual(self.call('diagnostics', file='api/pkg/new.py'), ['ty reports nothing for api/pkg/new.py'])
         self.assertIn('1 call.', self.call('callers', symbol='target')[0])
 
+    def test_files_moved_replaced_and_linked_between_calls_are_seen(self) -> None:
+        use = 'from pkg.defs import target\n\ntarget(1)\n'
+        package, new, linked = self.p('api', 'pkg'), self.p('api', 'pkg', 'new.py'), self.p('linked.txt')
+
+        def files() -> list[str]:
+            lines = self.call('callers', symbol='target')
+            return [line.split(':')[0].removeprefix('api/pkg/') for line in lines if line.startswith('api/pkg/')]
+
+        self.assertEqual(files(), ['store.py'])
+        write(os.path.join(package, 'sub', 'deep.py'), use)
+        self.assertEqual(files(), ['store.py', 'sub/deep.py'])
+        os.rename(os.path.join(package, 'sub', 'deep.py'), new)
+        self.assertEqual(files(), ['new.py', 'store.py'])
+        write(self.p('replacement'), 'x = 1\n')
+        os.replace(self.p('replacement'), new)
+        self.assertEqual(files(), ['store.py'])
+        write(linked, 'x = 1\n')
+        os.symlink(linked, os.path.join(package, 'link.py'))
+        self.assertEqual(files(), ['store.py'])
+        write(linked, use)
+        self.assertEqual(files(), ['link.py', 'store.py'])
+        shutil.rmtree(package)
+        self.assertRefused('no symbol', 'callers', symbol='target')
+
     def test_a_call_closes_what_it_opened(self) -> None:
         with unittest.mock.patch.object(self.tools.ty, 'send', wraps=self.tools.ty.send) as send:
             self.call('references', symbol='target')

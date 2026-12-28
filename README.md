@@ -318,3 +318,11 @@ uv run --locked ty check --python-platform darwin
 Without uv, run `python3 -m unittest discover -s tests -v`. The MCP tests that need a real ty look for
 `TY_LSP_TEST_BIN` or `ty` on `PATH` and skip without one. The live systemd scope tests skip when the
 systemd user manager does not answer the bus check.
+
+The relay leaves a scan out when the system reports no change. A mistake there gives an old answer and no
+error, so two programs in `checks/` look for one:
+
+- `python3 checks/random_changes.py` changes files at random and compares the messages of the relay with those
+  of a relay that scans before each request.
+- `python3 checks/faults.py` puts the small faults of `checks/faults.diff` into the code, one at a time, and
+  checks that a test fails for each of them.
