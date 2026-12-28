@@ -2,6 +2,7 @@
 
 Claude Code starts this relay from the plugin's lspServers entry and talks LSP over stdio.
 """
+
 import ctypes
 import os
 import signal
@@ -26,9 +27,11 @@ def die_with_parent():
 def end_ty_on_sigterm(server):
     """End ty with this process. The signal of die_with_parent is for Linux only, and a process can ignore it. No
     wait here: ty-lsp-mcp sends this process a SIGKILL soon after the SIGTERM."""
+
     def end(signum, _frame):
         server.kill()
         os._exit(128 + signum)
+
     signal.signal(signal.SIGTERM, end)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
@@ -79,8 +82,9 @@ def main():
         raw, init_id = frame(msg), msg.get('id')
     ty = find_ty(folders, cwd, os.environ)
     if ty is None:
-        sys.stderr.write(f'ty-lsp: no ty binary: TY_LSP_BIN is unset, no .venv/bin/ty in {folders + [cwd]}, '
-                         'and PATH has no ty\n')
+        sys.stderr.write(
+            f'ty-lsp: no ty binary: TY_LSP_BIN is unset, no .venv/bin/ty in {folders + [cwd]}, and PATH has no ty\n'
+        )
         return 1
     env = os.environ.copy()
     env.setdefault('_RJEM_MALLOC_CONF', 'background_thread:true')
@@ -88,8 +92,9 @@ def main():
     if os.path.isdir(runtime):  # busctl needs the variable, and a client can start the relay without it
         os.environ.setdefault('XDG_RUNTIME_DIR', runtime)
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})  # until its handler can end ty
-    server = subprocess.Popen([ty, 'server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              preexec_fn=die_with_parent, env=env)
+    server = subprocess.Popen(
+        [ty, 'server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, preexec_fn=die_with_parent, env=env
+    )
     end_ty_on_sigterm(server)
     # Taken before copy_out can reap ty, so the pidfd names ty and not a process that reuses its pid.
     pidfd = open_pidfd(server.pid)

@@ -17,9 +17,23 @@ def user_bus_works():
     if not shutil.which('busctl'):
         return False
     try:
-        return subprocess.run(['busctl', '--user', '--timeout=5', 'get-property', 'org.freedesktop.systemd1',
-                               '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager', 'Version'],
-                              capture_output=True, timeout=10).returncode == 0
+        return (
+            subprocess.run(
+                [
+                    'busctl',
+                    '--user',
+                    '--timeout=5',
+                    'get-property',
+                    'org.freedesktop.systemd1',
+                    '/org/freedesktop/systemd1',
+                    'org.freedesktop.systemd1.Manager',
+                    'Version',
+                ],
+                capture_output=True,
+                timeout=10,
+            ).returncode
+            == 0
+        )
     except subprocess.TimeoutExpired:
         return False
 
@@ -39,8 +53,12 @@ class TestMemoryLimit(Tree):
         record, the fake writes its cgroup and that cgroup's memory.max to memory.max at shutdown."""
         fake = self.fake_ty(FAKE_TY)
         frames = [
-            {'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {
-                'rootUri': to_uri(self.root), 'rootPath': self.root, 'capabilities': {}}},
+            {
+                'jsonrpc': '2.0',
+                'id': 0,
+                'method': 'initialize',
+                'params': {'rootUri': to_uri(self.root), 'rootPath': self.root, 'capabilities': {}},
+            },
             {'jsonrpc': '2.0', 'id': 1, 'method': 'shutdown'},
             {'jsonrpc': '2.0', 'method': 'exit'},
         ]
@@ -52,8 +70,14 @@ class TestMemoryLimit(Tree):
                 env.pop(k, None)
             else:
                 env[k] = v
-        return subprocess.run([sys.executable, SCRIPT], input=b''.join(frame(m) for m in frames),
-                              capture_output=True, env=env, cwd=self.root, timeout=30)
+        return subprocess.run(
+            [sys.executable, SCRIPT],
+            input=b''.join(frame(m) for m in frames),
+            capture_output=True,
+            env=env,
+            cwd=self.root,
+            timeout=30,
+        )
 
     def cap(self, env, run, pid=None, wait_secs=5.0):
         """Run cap_memory in this process with a pidfd of pid (default: this process); check that it
@@ -95,8 +119,11 @@ class TestMemoryLimit(Tree):
 
         def busctl_missing(*_a, **_k):
             raise FileNotFoundError(2, 'No such file or directory', 'busctl')
-        self.assertIn('ty runs without a memory limit; busctl failed (exit code 1: Failed to set bus address)',
-                      self.cap({}, bus_missing))
+
+        self.assertIn(
+            'ty runs without a memory limit; busctl failed (exit code 1: Failed to set bus address)',
+            self.cap({}, bus_missing),
+        )
         self.assertIn('ty runs without a memory limit; busctl failed (', self.cap({}, busctl_missing))
 
     def test_a_limit_that_does_not_show_in_the_cgroup_is_reported(self):
@@ -105,11 +132,12 @@ class TestMemoryLimit(Tree):
         def accepted(argv, **kwargs):
             calls.append((argv, kwargs.get('pass_fds')))
             return subprocess.CompletedProcess(argv, 0, b'', b'')
+
         note = self.cap({}, accepted, wait_secs=0.2)
-        (argv, pass_fds), = calls
+        ((argv, pass_fds),) = calls
         fd = pass_fds[0]
         self.assertEqual(argv, scope_call(f'ty-lsp-{os.getpid()}.scope', fd, 4 << 30))
-        self.assertEqual(argv[argv.index('PIDFDs'):argv.index('PIDFDs') + 4], ['PIDFDs', 'ah', '1', str(fd)])
+        self.assertEqual(argv[argv.index('PIDFDs') : argv.index('PIDFDs') + 4], ['PIDFDs', 'ah', '1', str(fd)])
         self.assertIn(f'pid {os.getpid()} is not in ty-lsp-{os.getpid()}.scope with memory.max {4 << 30}', note)
 
     def test_the_limit_is_rounded_down_to_whole_pages(self):
@@ -118,6 +146,7 @@ class TestMemoryLimit(Tree):
         def accepted(argv, **_k):
             calls.append(argv)
             return subprocess.CompletedProcess(argv, 0, b'', b'')
+
         page = os.sysconf('SC_PAGE_SIZE')
         self.cap({'TY_LSP_MEMORY_MAX': str((4 << 30) + 1)}, accepted, wait_secs=0)
         self.assertEqual(calls[0][calls[0].index('MemoryMax') + 2], str(4 << 30))
@@ -132,22 +161,30 @@ class TestMemoryLimit(Tree):
             cap_memory(gone.pid, pidfd, {})
         self.assertIn('busctl failed (exit code 1: ', err.getvalue())
         self.assertIn('No such process', err.getvalue())
-        units = subprocess.run(['systemctl', '--user', 'list-units', '--all', '--no-legend',
-                                f'ty-lsp-{gone.pid}.scope'], capture_output=True, text=True, timeout=10)
+        units = subprocess.run(
+            ['systemctl', '--user', 'list-units', '--all', '--no-legend', f'ty-lsp-{gone.pid}.scope'],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
         self.assertEqual(units.returncode, 0, units.stderr)
         self.assertEqual(units.stdout.strip(), '')
 
     def test_off_or_a_value_that_is_not_a_size_moves_nothing(self):
         def no_run(*_a, **_k):
             raise AssertionError('busctl was called')
+
         self.assertEqual(self.cap({'TY_LSP_MEMORY_MAX': 'off'}, no_run), '')
         for value in ('lots', '4 G', '0', '-1G', '1.5G'):
             with self.subTest(value):
-                self.assertIn(f"TY_LSP_MEMORY_MAX={value!r} is not a size", self.cap({'TY_LSP_MEMORY_MAX': value}, no_run))
+                self.assertIn(
+                    f'TY_LSP_MEMORY_MAX={value!r} is not a size', self.cap({'TY_LSP_MEMORY_MAX': value}, no_run)
+                )
 
     def test_without_a_pidfd_nothing_is_moved_and_the_relay_says_why(self):
         def no_run(*_a, **_k):
             raise AssertionError('busctl was called')
+
         with unittest.mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as err:
             cap_memory(1234, None, {}, run=no_run)
         self.assertIn('ty runs without a memory limit; no pidfd for pid 1234', err.getvalue())
@@ -155,5 +192,7 @@ class TestMemoryLimit(Tree):
             self.assertIsNone(open_pidfd(os.getpid()))
 
     def test_sizes_are_read_as_systemd_reads_them(self):
-        self.assertEqual([memory_bytes(v) for v in ('4G', '512M', '4294967296', '2T', '64K')],
-                         [4 << 30, 512 << 20, 4294967296, 2 << 40, 64 << 10])
+        self.assertEqual(
+            [memory_bytes(v) for v in ('4G', '512M', '4294967296', '2T', '64K')],
+            [4 << 30, 512 << 20, 4294967296, 2 << 40, 64 << 10],
+        )

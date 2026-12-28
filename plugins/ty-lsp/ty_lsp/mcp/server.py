@@ -24,6 +24,7 @@ MCP: revision 2026-07-28, where each request names its protocol version, and the
 which start with an initialize request. Tool calls run one at a time in a thread of their own, so the
 main thread sees a cancellation, or the end of stdin, during a call.
 """
+
 import argparse
 import collections
 import json
@@ -158,8 +159,12 @@ class Server:
             raise RpcError(-32602, f'_meta needs {META}clientCapabilities, an object')
         cached = {'ttlMs': 3600000, 'cacheScope': 'public'}
         if method == 'server/discover':
-            result = {'supportedVersions': [MODERN], 'capabilities': CAPABILITIES, 'instructions': INSTRUCTIONS,
-                      **cached}
+            result = {
+                'supportedVersions': [MODERN],
+                'capabilities': CAPABILITIES,
+                'instructions': INSTRUCTIONS,
+                **cached,
+            }
         elif method == 'tools/list':
             result = {'tools': TOOLS, **cached}
         else:
@@ -172,8 +177,12 @@ class Server:
         if method == 'initialize':
             self.legacy = True
             asked = params.get('protocolVersion')
-            return {'protocolVersion': asked if asked in LEGACY else LEGACY[0], 'capabilities': CAPABILITIES,
-                    'serverInfo': SERVER, 'instructions': INSTRUCTIONS}
+            return {
+                'protocolVersion': asked if asked in LEGACY else LEGACY[0],
+                'capabilities': CAPABILITIES,
+                'serverInfo': SERVER,
+                'instructions': INSTRUCTIONS,
+            }
         if not self.legacy:
             raise RpcError(-32602, f'_meta has no {META}protocolVersion, and no initialize request came before')
         if method == 'tools/list':
@@ -190,8 +199,10 @@ class Server:
         problem = check_arguments(SCHEMAS[name], arguments)
         if problem is None:
             try:
-                return {'content': [{'type': 'text', 'text': self.tools.call(name, arguments, self.received)}],
-                        'isError': False}
+                return {
+                    'content': [{'type': 'text', 'text': self.tools.call(name, arguments, self.received)}],
+                    'isError': False,
+                }
             except ToolError as e:
                 problem = str(e)
             except Cancelled:
@@ -219,8 +230,11 @@ def envelope_error(msg):
 
 def main():
     parser = argparse.ArgumentParser(description='Read-only MCP server for Python code navigation with ty.')
-    parser.add_argument('--root', default=os.environ.get('TY_LSP_ROOT') or os.getcwd(),
-                        help='workspace root (default: $TY_LSP_ROOT, else the working directory)')
+    parser.add_argument(
+        '--root',
+        default=os.environ.get('TY_LSP_ROOT') or os.getcwd(),
+        help='workspace root (default: $TY_LSP_ROOT, else the working directory)',
+    )
     root = parser.parse_args().root
     if not os.path.isdir(root):
         parser.error(f'{root} is not a directory')

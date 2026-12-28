@@ -24,8 +24,9 @@ class TestChangedFiles(ChangedFiles):
         write(self.p('pyproject.toml'), TY_TABLE + 'unresolved-import = "ignore"\n')
         got = self.request()
         self.assertEqual(len(got), 1)
-        self.assertEqual(self.watched(got), [('pkg/edit.py', 2), ('pkg/gone.py', 3), ('pkg/new.pyi', 1),
-                                             ('pyproject.toml', 2)])
+        self.assertEqual(
+            self.watched(got), [('pkg/edit.py', 2), ('pkg/gone.py', 3), ('pkg/new.pyi', 1), ('pyproject.toml', 2)]
+        )
         self.assertEqual(self.request(), [])
 
     def test_document_claude_code_has_open_is_reopened_then_reported(self):
@@ -33,8 +34,10 @@ class TestChangedFiles(ChangedFiles):
         # open document that used this one kept a diagnostic from the old text (tested 2026-12-11).
         write(self.p('pkg', 'open.py'), 'b = 2\n')
         got = self.request()
-        self.assertEqual([b['method'] for b in got],
-                         ['textDocument/didClose', 'textDocument/didOpen', 'workspace/didChangeWatchedFiles'])
+        self.assertEqual(
+            [b['method'] for b in got],
+            ['textDocument/didClose', 'textDocument/didOpen', 'workspace/didChangeWatchedFiles'],
+        )
         self.assertEqual(self.watched(got), [('pkg/open.py', 2)])
 
     def test_didopen_reopens_reports_then_adds_the_folder(self):
@@ -42,9 +45,15 @@ class TestChangedFiles(ChangedFiles):
         write(self.p('sub', 'x.py'), 'a = 1\n')
         write(self.p('pkg', 'open.py'), 'b = 2\n')
         got = self.bodies(self.did_open(self.p('sub', 'x.py')))
-        self.assertEqual([b['method'] for b in got], ['textDocument/didClose', 'textDocument/didOpen',
-                                                      'workspace/didChangeWatchedFiles',
-                                                      'workspace/didChangeWorkspaceFolders'])
+        self.assertEqual(
+            [b['method'] for b in got],
+            [
+                'textDocument/didClose',
+                'textDocument/didOpen',
+                'workspace/didChangeWatchedFiles',
+                'workspace/didChangeWorkspaceFolders',
+            ],
+        )
         self.assertEqual(got[1]['params']['textDocument']['uri'], to_uri(self.p('pkg', 'open.py')))
 
     def test_write_between_scan_and_read_reaches_ty_and_is_reported_next(self):
@@ -65,19 +74,30 @@ class TestChangedFiles(ChangedFiles):
 
     def test_didchange_of_another_document_reopens_then_reports(self):
         write(self.p('pkg', 'open.py'), 'b = 2\n')
-        got = self.bodies({'jsonrpc': '2.0', 'method': 'textDocument/didChange', 'params': {
-            'textDocument': {'uri': to_uri(self.p('pkg', 'edit.py')), 'version': 2},
-            'contentChanges': [{'text': 'a = 1\n'}]}})
-        self.assertEqual([b['method'] for b in got],
-                         ['textDocument/didClose', 'textDocument/didOpen', 'workspace/didChangeWatchedFiles'])
+        got = self.bodies(
+            {
+                'jsonrpc': '2.0',
+                'method': 'textDocument/didChange',
+                'params': {
+                    'textDocument': {'uri': to_uri(self.p('pkg', 'edit.py')), 'version': 2},
+                    'contentChanges': [{'text': 'a = 1\n'}],
+                },
+            }
+        )
+        self.assertEqual(
+            [b['method'] for b in got],
+            ['textDocument/didClose', 'textDocument/didOpen', 'workspace/didChangeWatchedFiles'],
+        )
         self.assertEqual(got[1]['params']['textDocument']['uri'], to_uri(self.p('pkg', 'open.py')))
         self.assertEqual(self.watched(got), [('pkg/open.py', 2)])
 
     def test_created_and_deleted_directories_are_reported_with_their_files(self):
         write(self.p('newpkg', '__init__.py'))
         write(self.p('newpkg', 'sub', 'mod.py'), 'a = 1\n')
-        self.assertEqual(self.watched(self.request()), [('newpkg', 1), ('newpkg/__init__.py', 1), ('newpkg/sub', 1),
-                                                        ('newpkg/sub/mod.py', 1)])
+        self.assertEqual(
+            self.watched(self.request()),
+            [('newpkg', 1), ('newpkg/__init__.py', 1), ('newpkg/sub', 1), ('newpkg/sub/mod.py', 1)],
+        )
         os.unlink(self.p('newpkg', 'sub', 'mod.py'))
         os.rmdir(self.p('newpkg', 'sub'))
         self.assertEqual(self.watched(self.request()), [('newpkg/sub', 3), ('newpkg/sub/mod.py', 3)])
@@ -104,8 +124,10 @@ class TestChangedFiles(ChangedFiles):
         with max_watched(0), unittest.mock.patch.object(sys, 'stderr'):
             Relay(None, [self.root], client).scan()
         client.seek(0)
-        self.assertEqual(read_frame(client)[1], {'jsonrpc': '2.0', 'method': 'telemetry/event',
-                                                     'params': {'tyLspNotCompared': self.root}})
+        self.assertEqual(
+            read_frame(client)[1],
+            {'jsonrpc': '2.0', 'method': 'telemetry/event', 'params': {'tyLspNotCompared': self.root}},
+        )
         self.assertEqual(client.read(), b'')
 
     def test_crossing_the_limit_reports_no_deletions_and_keeps_the_configuration(self):
@@ -128,18 +150,43 @@ class TestChangedFiles(ChangedFiles):
             self.assertEqual(self.watched(self.request()), [('pyproject.toml', 3)])
 
     def test_other_files_and_skipped_directories_are_not_reported(self):
-        for rel in (('README.md',), ('.venv', 'lib', 'x.py'), ('node_modules', 'x.py'), ('pkg', '__pycache__', 'x.py'),
-                    ('pkg', '.hidden.py')):
+        for rel in (
+            ('README.md',),
+            ('.venv', 'lib', 'x.py'),
+            ('node_modules', 'x.py'),
+            ('pkg', '__pycache__', 'x.py'),
+            ('pkg', '.hidden.py'),
+        ):
             write(self.p(*rel), 'x = 1\n')
         self.assertEqual(self.request(), [])
 
     def test_changes_go_before_did_open_and_did_change_but_not_other_notifications(self):
         write(self.p('pkg', 'edit.py'), 'a = 22\n')
-        self.assertEqual(self.bodies({'jsonrpc': '2.0', 'method': 'textDocument/didSave', 'params': {
-            'textDocument': {'uri': to_uri(self.p('pkg', 'open.py'))}}}), [])
-        self.assertEqual(self.watched(self.bodies({'jsonrpc': '2.0', 'method': 'textDocument/didChange', 'params': {
-            'textDocument': {'uri': to_uri(self.p('pkg', 'open.py')), 'version': 2},
-            'contentChanges': [{'text': 'a = 1\n'}]}})), [('pkg/edit.py', 2)])
+        self.assertEqual(
+            self.bodies(
+                {
+                    'jsonrpc': '2.0',
+                    'method': 'textDocument/didSave',
+                    'params': {'textDocument': {'uri': to_uri(self.p('pkg', 'open.py'))}},
+                }
+            ),
+            [],
+        )
+        self.assertEqual(
+            self.watched(
+                self.bodies(
+                    {
+                        'jsonrpc': '2.0',
+                        'method': 'textDocument/didChange',
+                        'params': {
+                            'textDocument': {'uri': to_uri(self.p('pkg', 'open.py')), 'version': 2},
+                            'contentChanges': [{'text': 'a = 1\n'}],
+                        },
+                    }
+                )
+            ),
+            [('pkg/edit.py', 2)],
+        )
         write(self.p('pkg', 'keep.py'), 'a = 22\n')
         got = self.bodies(self.did_open(self.p('pkg', 'edit.py')))
         self.assertEqual(self.watched(got), [('pkg/keep.py', 2)])
@@ -166,12 +213,16 @@ class TestChangedFiles(ChangedFiles):
         # in one notification, ty 0.0.107 did not find a call in a file that replaced a directory
         os.unlink(self.p('pkg', 'edit.py'))
         write(self.p('pkg', 'edit.py', '__init__.py'))
-        self.assertEqual([self.watched([b]) for b in self.request()],
-                         [[('pkg/edit.py', 3)], [('pkg/edit.py', 1), ('pkg/edit.py/__init__.py', 1)]])
+        self.assertEqual(
+            [self.watched([b]) for b in self.request()],
+            [[('pkg/edit.py', 3)], [('pkg/edit.py', 1), ('pkg/edit.py/__init__.py', 1)]],
+        )
         shutil.rmtree(self.p('pkg', 'edit.py'))
         write(self.p('pkg', 'edit.py'), 'a = 1\n')
-        self.assertEqual([self.watched([b]) for b in self.request()],
-                         [[('pkg/edit.py', 3), ('pkg/edit.py/__init__.py', 3)], [('pkg/edit.py', 1)]])
+        self.assertEqual(
+            [self.watched([b]) for b in self.request()],
+            [[('pkg/edit.py', 3), ('pkg/edit.py/__init__.py', 3)], [('pkg/edit.py', 1)]],
+        )
 
     def test_a_folder_replaced_by_a_file_is_reported_deleted(self):
         sub = self.p('pkg', 'sub')
@@ -182,8 +233,9 @@ class TestChangedFiles(ChangedFiles):
         self.bodies(self.did_close(os.path.join(sub, 'x.py')))
         shutil.rmtree(sub)
         write(sub, 'not a directory\n')
-        self.assertEqual(self.watched(self.request()),
-                         [('pkg/sub', 3), ('pkg/sub/mod.py', 3), ('pkg/sub/pyproject.toml', 3)])
+        self.assertEqual(
+            self.watched(self.request()), [('pkg/sub', 3), ('pkg/sub/mod.py', 3), ('pkg/sub/pyproject.toml', 3)]
+        )
 
     def test_a_configuration_file_that_becomes_readable_is_reported(self):
         os.chmod(self.p('pyproject.toml'), 0)
@@ -204,8 +256,10 @@ class TestChangedFiles(ChangedFiles):
             os.chmod(path, mode ^ 0o004)
             os.chmod(path, mode)
         after = os.stat(path)
-        self.assertEqual((after.st_mtime_ns, after.st_size, after.st_ino, after.st_mode),
-                         (before.st_mtime_ns, before.st_size, before.st_ino, before.st_mode))
+        self.assertEqual(
+            (after.st_mtime_ns, after.st_size, after.st_ino, after.st_mode),
+            (before.st_mtime_ns, before.st_size, before.st_ino, before.st_mode),
+        )
         self.assertEqual(self.watched(self.request()), [('pyproject.toml', 2)])
 
     def test_a_path_that_is_not_a_regular_file_is_not_reported_as_a_file(self):
@@ -219,8 +273,10 @@ class TestChangedFiles(ChangedFiles):
         os.mkfifo(self.p('pkg', 'keep.py'))
         self.assertEqual(self.watched(self.request()), [('pkg/keep.py', 3)])
         state, unread = config_state(self.root)
-        self.assertEqual(([os.path.basename(p) for p in state], [os.path.basename(p) for p in unread]),
-                         (['pyproject.toml'], ['ty.toml']))
+        self.assertEqual(
+            ([os.path.basename(p) for p in state], [os.path.basename(p) for p in unread]),
+            (['pyproject.toml'], ['ty.toml']),
+        )
         os.unlink(self.p('pyproject.toml'))
         os.mkfifo(self.p('pyproject.toml'))
         self.assertEqual(self.request(), [])
@@ -245,8 +301,9 @@ class TestChangedFiles(ChangedFiles):
             self.bodies(self.did_close(os.path.join(sub, 'x.py')))
             os.unlink(os.path.join(sub, 'old.py'))
             write(os.path.join(sub, 'new.py'), 'b = 2\n')
-            self.assertEqual(self.watched(self.request()),
-                             [('pkg/sub/mod.py', 2), ('pkg/sub/new.py', 1), ('pkg/sub/old.py', 3)])
+            self.assertEqual(
+                self.watched(self.request()), [('pkg/sub/mod.py', 2), ('pkg/sub/new.py', 1), ('pkg/sub/old.py', 3)]
+            )
 
     def test_compared_paths_follow_path_components(self):
         self.assertTrue(compared('/a.py', {'/': True}))

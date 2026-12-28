@@ -17,16 +17,23 @@ class TestLaunchers(Tree):
         return script, link
 
     def start(self, command, data, **env):
-        run = subprocess.run(command, input=data, capture_output=True, timeout=30, cwd=self.root,
-                             env={**os.environ, 'PYTHONPATH': '', **env})
+        run = subprocess.run(
+            command,
+            input=data,
+            capture_output=True,
+            timeout=30,
+            cwd=self.root,
+            env={**os.environ, 'PYTHONPATH': '', **env},
+        )
         self.assertEqual(run.returncode, 0, run.stderr)
         return run.stdout
 
     def check_relay(self, command, **env):
         data = frame({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}})
         data += frame({'jsonrpc': '2.0', 'method': 'exit'})
-        out = self.start(command, data, TY_LSP_BIN=self.fake_ty(FAKE_TY), FAKE_LOG=self.p('log'),
-                         TY_LSP_MEMORY_MAX='off', **env)
+        out = self.start(
+            command, data, TY_LSP_BIN=self.fake_ty(FAKE_TY), FAKE_LOG=self.p('log'), TY_LSP_MEMORY_MAX='off', **env
+        )
         self.assertEqual(read_frame(io.BytesIO(out))[1]['id'], 1)
 
     def test_relay_launcher(self):

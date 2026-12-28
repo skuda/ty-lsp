@@ -7,6 +7,7 @@ project pins. A cached copy whose bytes do not match the binary is copied again.
 cannot be read, or the copy cannot be written, does not match the binary after copying, or is not
 executable, the .venv binary itself runs.
 """
+
 import hashlib
 import os
 import shutil
@@ -42,8 +43,9 @@ def outside_venv(ty, env):
         digest = sha256_of(ty)
     except OSError:
         return ty
-    cache = os.path.join(env.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache'),
-                         'ty-lsp', digest[:16])
+    cache = os.path.join(
+        env.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache'), 'ty-lsp', digest[:16]
+    )
     copy = os.path.join(cache, 'ty')
     if not has_digest(copy, digest):
         tmp = f'{copy}.{os.getpid()}.tmp'

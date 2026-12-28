@@ -62,6 +62,7 @@ pyproject.toml that is valid TOML and has a [tool.ty] table.
 Server-to-client traffic other than the answer of item 5 is
 copied unchanged.
 """
+
 import os
 import stat
 import sys
@@ -83,8 +84,12 @@ def rewrite_initialize(msg, cwd):
     folders = project_folders(root)
     if folders == [root]:
         return msg, folders
-    params = dict(params, rootUri=to_uri(folders[0]), rootPath=folders[0],
-                  workspaceFolders=[{'uri': to_uri(f), 'name': os.path.basename(f)} for f in folders])
+    params = dict(
+        params,
+        rootUri=to_uri(folders[0]),
+        rootPath=folders[0],
+        workspaceFolders=[{'uri': to_uri(f), 'name': os.path.basename(f)} for f in folders],
+    )
     return dict(msg, params=params), folders
 
 
@@ -206,11 +211,14 @@ class Relay:
                 if folder not in self.unwatched:
                     self.unwatched.add(folder)
                     self.watch.drop()  # the next scan needs no watches below folder
-                    sys.stderr.write(f'ty-lsp: {folder} has more than {MAX_WATCHED} entries to compare; the relay '
-                                     'reports only the changes of its own ty configuration files to ty\n')
+                    sys.stderr.write(
+                        f'ty-lsp: {folder} has more than {MAX_WATCHED} entries to compare; the relay '
+                        'reports only the changes of its own ty configuration files to ty\n'
+                    )
                     if self.client is not None:
-                        self.client.write(frame({'jsonrpc': '2.0', 'method': 'telemetry/event',
-                                                 'params': {NOT_COMPARED: folder}}))
+                        self.client.write(
+                            frame({'jsonrpc': '2.0', 'method': 'telemetry/event', 'params': {NOT_COMPARED: folder}})
+                        )
                         self.client.flush()
                 coverage[folder] = False
                 for path in config_paths(folder):
@@ -268,8 +276,11 @@ class Relay:
         batches = [changes]
         if any_switched:
             batches = [[c for c in changes if c['type'] == 3], [c for c in changes if c['type'] != 3]]
-        return [frame({'jsonrpc': '2.0', 'method': 'workspace/didChangeWatchedFiles', 'params': {'changes': batch}})
-                for batch in batches if batch]
+        return [
+            frame({'jsonrpc': '2.0', 'method': 'workspace/didChangeWatchedFiles', 'params': {'changes': batch}})
+            for batch in batches
+            if batch
+        ]
 
     def resync_frames(self, skip=None):
         """didClose and didOpen with the disk text for each open document other than skip whose disk text
@@ -282,10 +293,18 @@ class Relay:
             if text is None or text == doc[2]:
                 continue
             doc[2] = text
-            frames.append(frame({'jsonrpc': '2.0', 'method': 'textDocument/didClose',
-                                 'params': {'textDocument': {'uri': uri}}}))
-            frames.append(frame({'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {
-                'uri': uri, 'languageId': doc[0], 'version': doc[1], 'text': text}}}))
+            frames.append(
+                frame({'jsonrpc': '2.0', 'method': 'textDocument/didClose', 'params': {'textDocument': {'uri': uri}}})
+            )
+            frames.append(
+                frame(
+                    {
+                        'jsonrpc': '2.0',
+                        'method': 'textDocument/didOpen',
+                        'params': {'textDocument': {'uri': uri, 'languageId': doc[0], 'version': doc[1], 'text': text}},
+                    }
+                )
+            )
         return frames
 
     def project_frames(self, uri):
@@ -301,5 +320,14 @@ class Relay:
         for path, value in self.scan([project])[0].items():
             if not compared(path, self.coverage):
                 self.disk.setdefault(path, value)
-        return [frame({'jsonrpc': '2.0', 'method': 'workspace/didChangeWorkspaceFolders', 'params': {'event': {
-            'added': [{'uri': to_uri(project), 'name': os.path.basename(project)}], 'removed': []}}})]
+        return [
+            frame(
+                {
+                    'jsonrpc': '2.0',
+                    'method': 'workspace/didChangeWorkspaceFolders',
+                    'params': {
+                        'event': {'added': [{'uri': to_uri(project), 'name': os.path.basename(project)}], 'removed': []}
+                    },
+                }
+            )
+        ]

@@ -13,9 +13,18 @@ from ty_lsp.uris import to_uri
 
 class TestInitializeRewrite(Tree):
     def init_msg(self, root):
-        return {'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {
-            'rootUri': to_uri(root), 'rootPath': root, 'initializationOptions': {},
-            'workspaceFolders': [{'uri': to_uri(root), 'name': 'x'}], 'capabilities': {'a': 1}}}
+        return {
+            'jsonrpc': '2.0',
+            'id': 0,
+            'method': 'initialize',
+            'params': {
+                'rootUri': to_uri(root),
+                'rootPath': root,
+                'initializationOptions': {},
+                'workspaceFolders': [{'uri': to_uri(root), 'name': 'x'}],
+                'capabilities': {'a': 1},
+            },
+        }
 
     def test_root_without_config_becomes_the_nested_project(self):
         write(self.p('backend', 'api', 'pyproject.toml'), TY_TABLE)
@@ -37,8 +46,11 @@ class TestInitializeRewrite(Tree):
 
 class TestFolderAddition(Tree):
     def did_open(self, path):
-        return {'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {
-            'uri': to_uri(path), 'languageId': 'python', 'version': 1, 'text': ''}}}
+        return {
+            'jsonrpc': '2.0',
+            'method': 'textDocument/didOpen',
+            'params': {'textDocument': {'uri': to_uri(path), 'languageId': 'python', 'version': 1, 'text': ''}},
+        }
 
     def setUp(self):
         super().setUp()
@@ -113,8 +125,12 @@ class TestWholeTextSync(unittest.TestCase):
 
     def test_incremental_sync_becomes_whole_text(self):
         self.assertEqual(whole_text_sync(self.answer(2))['result']['capabilities']['textDocumentSync'], 1)
-        self.assertEqual(whole_text_sync(self.answer({'openClose': True, 'change': 2}))['result']
-                         ['capabilities']['textDocumentSync'], {'openClose': True, 'change': 1})
+        self.assertEqual(
+            whole_text_sync(self.answer({'openClose': True, 'change': 2}))['result']['capabilities'][
+                'textDocumentSync'
+            ],
+            {'openClose': True, 'change': 1},
+        )
 
     def test_other_answers_are_unchanged(self):
         for sync in (0, 1, {'openClose': True, 'change': 1}, {'openClose': True}):
@@ -144,21 +160,32 @@ class TestConfigurationAnswer(Tree):
         self.assertEqual(self.fit({'id': 'c1', 'result': [{}, {}, {}]})[0]['result'], [{}, {}])
 
     def test_other_messages_are_unchanged(self):
-        for msg in ({'id': 'c1', 'result': [{}, {}]}, {'id': 'c1', 'result': None}, {'id': 'c1', 'error': {}},
-                    {'id': 'x', 'result': [{}]}, {'id': 'c1', 'method': 'textDocument/hover'}, None):
+        for msg in (
+            {'id': 'c1', 'result': [{}, {}]},
+            {'id': 'c1', 'result': None},
+            {'id': 'c1', 'error': {}},
+            {'id': 'x', 'result': [{}]},
+            {'id': 'c1', 'method': 'textDocument/hover'},
+            None,
+        ):
             with self.subTest(msg=msg):
                 self.assertIsNone(self.fit(msg)[0])
 
     def test_ty_gets_one_entry_for_each_item_that_it_asked_for(self):
         fake, log = self.fake_ty(FAKE_TY), self.p('fake.log')
         env = dict(os.environ, TY_LSP_BIN=fake, FAKE_LOG=log, FAKE_ITEMS='2', TY_LSP_MEMORY_MAX='off')
-        with subprocess.Popen([sys.executable, SCRIPT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
-                              cwd=self.root) as relay:
+        with subprocess.Popen(
+            [sys.executable, SCRIPT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, cwd=self.root
+        ) as relay:
+
             def send(*messages):
                 relay.stdin.write(b''.join(frame(m) for m in messages))
                 relay.stdin.flush()
-            send({'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {'rootPath': self.root}},
-                 {'jsonrpc': '2.0', 'method': 'initialized', 'params': {}})
+
+            send(
+                {'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {'rootPath': self.root}},
+                {'jsonrpc': '2.0', 'method': 'initialized', 'params': {}},
+            )
             self.assertEqual(read_frame(relay.stdout)[1]['id'], 0)
             self.assertEqual(read_frame(relay.stdout)[1]['method'], 'workspace/configuration')
             send({'jsonrpc': '2.0', 'id': 'c1', 'result': [{}]}, {'jsonrpc': '2.0', 'method': 'exit'})
@@ -175,13 +202,24 @@ class TestDiskResync(Tree):
         self.uri = to_uri(self.path)
         write(self.path, 'a = 1\n')
         self.relay = Relay(None, [self.root])
-        self.relay.before_forward({'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {
-            'uri': self.uri, 'languageId': 'python', 'version': 1, 'text': 'a = 1\n'}}})
+        self.relay.before_forward(
+            {
+                'jsonrpc': '2.0',
+                'method': 'textDocument/didOpen',
+                'params': {'textDocument': {'uri': self.uri, 'languageId': 'python', 'version': 1, 'text': 'a = 1\n'}},
+            }
+        )
 
     def request(self):
         """The reopen frames sent before a request (TestChangedFiles covers the watched-file report)."""
-        extra = self.relay.before_forward({'jsonrpc': '2.0', 'id': 7, 'method': 'textDocument/references',
-                                           'params': {'textDocument': {'uri': self.uri}}})
+        extra = self.relay.before_forward(
+            {
+                'jsonrpc': '2.0',
+                'id': 7,
+                'method': 'textDocument/references',
+                'params': {'textDocument': {'uri': self.uri}},
+            }
+        )
         bodies = [json.loads(f.split(b'\r\n\r\n', 1)[1]) for f in extra]
         return [b for b in bodies if b['method'] != 'workspace/didChangeWatchedFiles']
 
@@ -198,14 +236,22 @@ class TestDiskResync(Tree):
         got = self.request()
         self.assertEqual([m['method'] for m in got], ['textDocument/didClose', 'textDocument/didOpen'])
         self.assertEqual(got[0]['params'], {'textDocument': {'uri': self.uri}})
-        self.assertEqual(got[1]['params']['textDocument'],
-                         {'uri': self.uri, 'languageId': 'python', 'version': 1, 'text': 'b = 2\r\n'})
+        self.assertEqual(
+            got[1]['params']['textDocument'],
+            {'uri': self.uri, 'languageId': 'python', 'version': 1, 'text': 'b = 2\r\n'},
+        )
         self.assertEqual(self.request(), [])
 
     def test_reopen_carries_the_version_of_claude_codes_last_change(self):
         write(self.path, 'c = 3\n')
-        self.assertEqual(self.notify('textDocument/didChange', textDocument={'uri': self.uri, 'version': 4},
-                                     contentChanges=[{'text': 'c = 3\n'}]), [])
+        self.assertEqual(
+            self.notify(
+                'textDocument/didChange',
+                textDocument={'uri': self.uri, 'version': 4},
+                contentChanges=[{'text': 'c = 3\n'}],
+            ),
+            [],
+        )
         self.assertEqual(self.request(), [])
         write(self.path, 'd = 4\n')
         self.assertEqual(self.request()[1]['params']['textDocument']['version'], 4)
@@ -218,26 +264,42 @@ class TestDiskResync(Tree):
         other = self.p('other.py')
         write(other, 'x = 1\n')
         write(self.path, 'b = 2\n')
-        got = [json.loads(f.split(b'\r\n\r\n', 1)[1]) for f in self.notify(
-            'textDocument/didOpen', textDocument={'uri': to_uri(other), 'languageId': 'python', 'version': 1,
-                                                  'text': 'x = 1\n'})]
+        got = [
+            json.loads(f.split(b'\r\n\r\n', 1)[1])
+            for f in self.notify(
+                'textDocument/didOpen',
+                textDocument={'uri': to_uri(other), 'languageId': 'python', 'version': 1, 'text': 'x = 1\n'},
+            )
+        ]
         self.assertEqual([m['method'] for m in got], ['textDocument/didClose', 'textDocument/didOpen'])
-        self.assertEqual(got[1]['params']['textDocument'],
-                         {'uri': self.uri, 'languageId': 'python', 'version': 1, 'text': 'b = 2\n'})
+        self.assertEqual(
+            got[1]['params']['textDocument'], {'uri': self.uri, 'languageId': 'python', 'version': 1, 'text': 'b = 2\n'}
+        )
 
     def test_didopen_does_not_reopen_its_own_document(self):
         other = self.p('other.py')
         write(other, 'x = 2\n')
-        self.assertEqual(self.notify('textDocument/didOpen', textDocument={
-            'uri': to_uri(other), 'languageId': 'python', 'version': 1, 'text': 'x = 1\n'}), [])
+        self.assertEqual(
+            self.notify(
+                'textDocument/didOpen',
+                textDocument={'uri': to_uri(other), 'languageId': 'python', 'version': 1, 'text': 'x = 1\n'},
+            ),
+            [],
+        )
 
     def test_didchange_does_not_reopen_its_own_document(self):
         # An incremental change applies to the text ty has; a reopen before it would apply it twice.
         write(self.path, 'b = 2\n')
-        self.assertEqual(self.notify('textDocument/didChange', textDocument={'uri': self.uri, 'version': 2},
-                                     contentChanges=[{'range': {'start': {'line': 0, 'character': 0},
-                                                                'end': {'line': 0, 'character': 0}},
-                                                      'text': 'b'}]), [])
+        self.assertEqual(
+            self.notify(
+                'textDocument/didChange',
+                textDocument={'uri': self.uri, 'version': 2},
+                contentChanges=[
+                    {'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 0}}, 'text': 'b'}
+                ],
+            ),
+            [],
+        )
 
     def test_named_pipe_at_an_open_documents_path_is_not_read(self):
         os.unlink(self.path)

@@ -1,4 +1,5 @@
 """What the test files share."""
+
 import contextlib
 import json
 import os
@@ -22,7 +23,7 @@ SCRIPT = os.path.join(BIN, 'ty-lsp-server')
 TY_TABLE = '[project]\nname = "x"\n\n[tool.ty.rules]\n'
 
 # The start of a stand-in for `ty server`. It has its own LSP framing, so the tests also check the relay's.
-FAKE_IO = textwrap.dedent('''\
+FAKE_IO = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, signal, sys, time
     inp, out = sys.stdin.buffer, sys.stdout.buffer
@@ -35,11 +36,11 @@ FAKE_IO = textwrap.dedent('''\
             if line.lower().startswith(b'content-length:'):
                 length = int(line.split(b':')[1])
         return json.loads(inp.read(length)) if length else sys.exit(3)
-''')
+""")
 
 # A stand-in for `ty server`: it appends every frame it receives to $FAKE_LOG, answers initialize
 # and shutdown, and exits on the exit notification.
-FAKE_TY = FAKE_IO + textwrap.dedent('''\
+FAKE_TY = FAKE_IO + textwrap.dedent("""\
     if os.environ.get('FAKE_ARGV0'):
         open(os.environ['FAKE_ARGV0'], 'w').write(sys.argv[0])
     def record_memory_max():
@@ -67,7 +68,7 @@ FAKE_TY = FAKE_IO + textwrap.dedent('''\
                 'items': [{'section': 'ty'}] * int(os.environ['FAKE_ITEMS'])}})
         if method == 'exit':
             sys.exit(0)
-''')
+""")
 
 
 def write(path, text=''):
@@ -112,7 +113,10 @@ class Tree(unittest.TestCase):
 
 @contextlib.contextmanager
 def max_watched(limit):
-    with unittest.mock.patch.object(scan, 'MAX_WATCHED', limit), unittest.mock.patch.object(relay, 'MAX_WATCHED', limit):
+    with (
+        unittest.mock.patch.object(scan, 'MAX_WATCHED', limit),
+        unittest.mock.patch.object(relay, 'MAX_WATCHED', limit),
+    ):
         yield
 
 
@@ -132,12 +136,14 @@ class ChangedFiles(Tree):
         self.relay.before_forward(self.did_open(self.p('pkg', 'open.py')))
 
     def did_open(self, path):
-        return {'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {
-            'uri': to_uri(path), 'languageId': 'python', 'version': 1, 'text': 'a = 1\n'}}}
+        return {
+            'jsonrpc': '2.0',
+            'method': 'textDocument/didOpen',
+            'params': {'textDocument': {'uri': to_uri(path), 'languageId': 'python', 'version': 1, 'text': 'a = 1\n'}},
+        }
 
     def did_close(self, path):
-        return {'jsonrpc': '2.0', 'method': 'textDocument/didClose',
-                'params': {'textDocument': {'uri': to_uri(path)}}}
+        return {'jsonrpc': '2.0', 'method': 'textDocument/didClose', 'params': {'textDocument': {'uri': to_uri(path)}}}
 
     def bodies(self, msg):
         return [json.loads(f.split(b'\r\n\r\n', 1)[1]) for f in self.relay.before_forward(msg)]
@@ -147,8 +153,12 @@ class ChangedFiles(Tree):
 
     def watched(self, bodies):
         """(file name, change type) pairs of the didChangeWatchedFiles notifications in bodies."""
-        return [(os.path.relpath(to_path(c['uri']), self.root), c['type'])
-                for b in bodies if b['method'] == 'workspace/didChangeWatchedFiles' for c in b['params']['changes']]
+        return [
+            (os.path.relpath(to_path(c['uri']), self.root), c['type'])
+            for b in bodies
+            if b['method'] == 'workspace/didChangeWatchedFiles'
+            for c in b['params']['changes']
+        ]
 
     def scans(self, report):
         """The number of folders that the next request compares, after a check that it reports report."""

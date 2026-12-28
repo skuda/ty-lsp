@@ -5,8 +5,8 @@ import sys
 import threading
 import unittest.mock
 
-from support import BIN, Tree
 from mcp_support import MODERN_META, Client
+from support import BIN, Tree
 from ty_lsp.mcp.server import SERVER, Server
 from ty_lsp.mcp.session import Cancelled
 from ty_lsp.mcp.tools import Tools
@@ -21,8 +21,11 @@ class TestProtocol(Tree):
         self.client = Client(self, self.tools)
 
     def test_initialize_gives_a_known_revision_back_and_else_the_newest_legacy_one(self):
-        for asked, expected in (('2024-11-05', '2024-11-05'), ('2025-06-18', '2025-06-18'),
-                                ('1999-01-01', '2025-11-25')):
+        for asked, expected in (
+            ('2024-11-05', '2024-11-05'),
+            ('2025-06-18', '2025-06-18'),
+            ('1999-01-01', '2025-11-25'),
+        ):
             with self.subTest(asked=asked):
                 result = self.client.initialize(asked)
                 self.assertEqual((result['protocolVersion'], result['capabilities']), (expected, {'tools': {}}))
@@ -40,10 +43,15 @@ class TestProtocol(Tree):
         self.assertEqual(error['code'], -32022)
         self.assertEqual(error['data'], {'supported': ['2026-07-28'], 'requested': '2030-01-01'})
         self.client.initialize()
-        for method, meta in (('tools/list', {version: '2026-07-28'}), ('tools/list', {capabilities: {}}),
-                             ('tools/list', {capabilities: None}), ('tools/list', {version: None}),
-                             ('tools/list', {**MODERN_META, version: [1]}),
-                             ('tools/list', {**MODERN_META, capabilities: 'all'}), ('server/discover', {})):
+        for method, meta in (
+            ('tools/list', {version: '2026-07-28'}),
+            ('tools/list', {capabilities: {}}),
+            ('tools/list', {capabilities: None}),
+            ('tools/list', {version: None}),
+            ('tools/list', {**MODERN_META, version: [1]}),
+            ('tools/list', {**MODERN_META, capabilities: 'all'}),
+            ('server/discover', {}),
+        ):
             with self.subTest(method=method, meta=meta):
                 self.assertEqual(self.client.ask(method, {'_meta': meta})['error']['code'], -32602)
 
@@ -67,8 +75,10 @@ class TestProtocol(Tree):
 
     def test_an_unexpected_failure_is_an_answer_and_not_the_end_of_the_server(self):
         self.client.initialize()
-        with unittest.mock.patch.object(self.tools, 'call', side_effect=KeyError('range')), \
-                unittest.mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as err:
+        with (
+            unittest.mock.patch.object(self.tools, 'call', side_effect=KeyError('range')),
+            unittest.mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as err,
+        ):
             error = self.client.ask('tools/call', {'name': 'hover', 'arguments': {'symbol': 'x'}})['error']
         self.assertEqual(error['code'], -32603)
         self.assertIn("KeyError: 'range'", error['message'])
@@ -79,8 +89,11 @@ class TestProtocol(Tree):
         self.client.initialize()
         closed = unittest.mock.Mock(**{'write.side_effect': BrokenPipeError})
         for stderr in (closed, None):
-            with self.subTest(stderr=stderr), unittest.mock.patch.object(sys, 'stderr', stderr), \
-                    unittest.mock.patch.object(self.tools, 'call', side_effect=KeyError('range')):
+            with (
+                self.subTest(stderr=stderr),
+                unittest.mock.patch.object(sys, 'stderr', stderr),
+                unittest.mock.patch.object(self.tools, 'call', side_effect=KeyError('range')),
+            ):
                 answer = self.client.ask('tools/call', {'name': 'hover', 'arguments': {'symbol': 'x'}})
                 self.assertEqual(answer['error']['code'], -32603)
         self.assertEqual(self.client.ask('tools/call', {'name': 'hover'})['result']['isError'], True)
@@ -96,12 +109,18 @@ class TestProtocol(Tree):
     def test_a_malformed_message_gets_an_error_and_the_next_one_an_answer(self):
         self.client.initialize()
         for line, code, request_id in (
-                ('{oops', -32700, None), ('[' * 100000, -32700, None), ('5', -32600, None), ('[]', -32600, None),
-                ('{"id": 1}', -32600, None), ('{"id": null, "method": "ping"}', -32600, None),
-                ('{"id": [1], "method": "ping"}', -32600, None), ('{"id": true, "method": "ping"}', -32600, None),
-                ('{"id": 7, "method": "tools/list", "params": [1]}', -32602, 7),
-                ('{"id": 7, "method": "tools/list", "params": {"_meta": [1]}}', -32602, 7),
-                ('{"id": 7, "method": "tools/call", "params": {"name": []}}', -32602, 7)):
+            ('{oops', -32700, None),
+            ('[' * 100000, -32700, None),
+            ('5', -32600, None),
+            ('[]', -32600, None),
+            ('{"id": 1}', -32600, None),
+            ('{"id": null, "method": "ping"}', -32600, None),
+            ('{"id": [1], "method": "ping"}', -32600, None),
+            ('{"id": true, "method": "ping"}', -32600, None),
+            ('{"id": 7, "method": "tools/list", "params": [1]}', -32602, 7),
+            ('{"id": 7, "method": "tools/list", "params": {"_meta": [1]}}', -32602, 7),
+            ('{"id": 7, "method": "tools/call", "params": {"name": []}}', -32602, 7),
+        ):
             with self.subTest(line=line[:60]):
                 self.client.raw(line.encode())
                 answer = self.client.answer()
@@ -109,19 +128,27 @@ class TestProtocol(Tree):
                 self.assertEqual(self.client.ask('ping')['result'], {})
 
     def test_a_notification_gets_no_answer(self):
-        for method, params in (('notifications/initialized', None), ('notifications/cancelled', {'requestId': 9}),
-                               ('notifications/cancelled', None), ('notifications/cancelled', [2])):
+        for method, params in (
+            ('notifications/initialized', None),
+            ('notifications/cancelled', {'requestId': 9}),
+            ('notifications/cancelled', None),
+            ('notifications/cancelled', [2]),
+        ):
             self.client.send(method, params)
         self.assertEqual(self.client.ask('ping')['result'], {})
 
     def test_wrong_calls(self):
         self.client.initialize()
         self.assertEqual(self.client.ask('tools/call', {'name': 'edit', 'arguments': {}})['error']['code'], -32602)
-        for arguments, message in ((None, 'symbol is missing'), ({}, 'symbol is missing'),
-                                   ([], 'arguments must be an object'), ({'symbol': 1}, 'symbol must be a string'),
-                                   ({'symbol': 'x', 'line': '3'}, 'line must be a whole number from 1'),
-                                   ({'symbol': 'x', 'line': True}, 'line must be a whole number from 1'),
-                                   ({'symbol': 'x', 'row': 3}, 'there is no argument row')):
+        for arguments, message in (
+            (None, 'symbol is missing'),
+            ({}, 'symbol is missing'),
+            ([], 'arguments must be an object'),
+            ({'symbol': 1}, 'symbol must be a string'),
+            ({'symbol': 'x', 'line': '3'}, 'line must be a whole number from 1'),
+            ({'symbol': 'x', 'line': True}, 'line must be a whole number from 1'),
+            ({'symbol': 'x', 'row': 3}, 'there is no argument row'),
+        ):
             with self.subTest(arguments=arguments):
                 result = self.client.ask('tools/call', {'name': 'hover', 'arguments': arguments})['result']
                 self.assertEqual((result['isError'], result['content'][0]['text']), (True, message))
@@ -139,6 +166,7 @@ class TestProtocol(Tree):
                 self.assertTrue(self.tools.ty.cancelled.wait(20))
                 raise Cancelled
             return 'done'
+
         with unittest.mock.patch.object(self.tools, 'call', side_effect=call):
             for request_id, symbol in ((2, 'slow'), (3, 'dropped'), (4, 'last')):
                 self.client.send('tools/call', {'name': 'hover', 'arguments': {'symbol': symbol}}, id=request_id)

@@ -54,14 +54,26 @@ class Stream:
         pointer = ctypes.c_void_p
         foundation = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
         services = self.services = ctypes.CDLL('/System/Library/Frameworks/CoreServices.framework/CoreServices')
-        text, array, make = (foundation.CFStringCreateWithFileSystemRepresentation, foundation.CFArrayCreate,
-                             services.FSEventStreamCreate)
+        text, array, make = (
+            foundation.CFStringCreateWithFileSystemRepresentation,
+            foundation.CFArrayCreate,
+            services.FSEventStreamCreate,
+        )
         text.restype, text.argtypes = pointer, [pointer, ctypes.c_char_p]
         array.restype, array.argtypes = pointer, [pointer, pointer, ctypes.c_long, pointer]
-        kind = ctypes.CFUNCTYPE(None, pointer, pointer, ctypes.c_size_t, ctypes.POINTER(ctypes.c_char_p),
-                                ctypes.POINTER(ctypes.c_uint32), pointer)
-        make.restype, make.argtypes = pointer, [pointer, kind, pointer, pointer, ctypes.c_uint64, ctypes.c_double,
-                                                ctypes.c_uint32]
+        kind = ctypes.CFUNCTYPE(
+            None,
+            pointer,
+            pointer,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_char_p),
+            ctypes.POINTER(ctypes.c_uint32),
+            pointer,
+        )
+        make.restype, make.argtypes = (
+            pointer,
+            [pointer, kind, pointer, pointer, ctypes.c_uint64, ctypes.c_double, ctypes.c_uint32],
+        )
         callback = kind(lambda _stream, _info, size, paths, flags, _ids: self.events(zip(paths[:size], flags[:size])))
         made = [text(None, path) for path in [*self.roots, self.home]]
         if all(made):
@@ -156,8 +168,9 @@ class FSEvents(Watch):
         except (OSError, AttributeError):  # AttributeError: a library without one of the functions
             return False
         # A folder that is a link can have had another target when true_path followed it.
-        ready = self.stream.caught_up() and all(look(root) == self.noted[folder]
-                                                for folder, root in zip(folders, roots))
+        ready = self.stream.caught_up() and all(
+            look(root) == self.noted[folder] for folder, root in zip(folders, roots)
+        )
         self.seen = self.stream.count  # these events are for changes that the scan, which starts now, sees
         return ready
 
@@ -182,5 +195,4 @@ class FSEvents(Watch):
         return key in self.linked
 
     def event(self):
-        return (self.stream.count != self.seen or not self.stream.caught_up()
-                or self.stream.count != self.seen)
+        return self.stream.count != self.seen or not self.stream.caught_up() or self.stream.count != self.seen

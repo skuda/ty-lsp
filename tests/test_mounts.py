@@ -15,8 +15,10 @@ class TestLocalFilesystems(Tree):
         os.mkdir(root)
 
         def local(*mounts):
-            write(self.p('mountinfo'), ''.join(
-                f'36 35 98:0 / {point} rw,noatime shared:1 - {kind} /dev/x rw\n' for point, kind in mounts))
+            write(
+                self.p('mountinfo'),
+                ''.join(f'36 35 98:0 / {point} rw,noatime shared:1 - {kind} /dev/x rw\n' for point, kind in mounts),
+            )
             return self.local(root, 'mountinfo')
 
         self.enterContext(unittest.mock.patch.object(common, 'LOCAL_FILESYSTEMS', {b'ext4', b'xfs'}))

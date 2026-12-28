@@ -27,10 +27,12 @@ class TestFSEvents(ChangedFiles):
         self.groups, self.late, self.streams, self.marker_comes = [], [], [], True
         for name, value in (('stream', None), ('small', False), ('linked', set())):
             self.addCleanup(setattr, FSEvents, name, value)
-        for owner, name, value in ((relay, 'WATCH', FSEvents),
-                                   (fsevents, 'local_filesystems', lambda folders, mounts: True),
-                                   (Stream, 'create', lambda stream: self.create(stream)),
-                                   (Stream, 'flush', lambda stream, call: self.flush(stream, call))):
+        for owner, name, value in (
+            (relay, 'WATCH', FSEvents),
+            (fsevents, 'local_filesystems', lambda folders, mounts: True),
+            (Stream, 'create', lambda stream: self.create(stream)),
+            (Stream, 'flush', lambda stream, call: self.flush(stream, call)),
+        ):
             self.enterContext(unittest.mock.patch.object(owner, name, value))
         self.home = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(unittest.mock.patch.object(tempfile, 'gettempdir', lambda: self.home))
@@ -47,8 +49,7 @@ class TestFSEvents(ChangedFiles):
         else:
             events = self.groups.pop(0) if self.groups else []
             if self.marker_comes:
-                events += [(os.path.join(stream.home, os.fsencode(name)), FS_FILE)
-                           for name in os.listdir(stream.home)]
+                events += [(os.path.join(stream.home, os.fsencode(name)), FS_FILE) for name in os.listdir(stream.home)]
         stream.events(events)
 
     def event(self, *path, flags=FS_FILE, group=0):
@@ -77,10 +78,18 @@ class TestFSEvents(ChangedFiles):
         self.assertEqual(self.scans([]), 0)
 
     def test_events_that_start_a_comparison(self):
-        for path, flags in ((('pkg', 'sub'), FS_DIR), (('pkg', 'sub'), 0), (('pkg', 'link.py'), FS_LINK),
-                            (('pkg', 'was_a_file'), FS_DIR | FS_FILE),
-                            (('pyproject.toml',), FS_FILE), ((), FS_DIR), (('pkg', 'notes.txt'), 0x1),
-                            ((), 0x20), (('.venv',), 0x40), (('..', 'another spelling', 'x.txt'), FS_FILE)):
+        for path, flags in (
+            (('pkg', 'sub'), FS_DIR),
+            (('pkg', 'sub'), 0),
+            (('pkg', 'link.py'), FS_LINK),
+            (('pkg', 'was_a_file'), FS_DIR | FS_FILE),
+            (('pyproject.toml',), FS_FILE),
+            ((), FS_DIR),
+            (('pkg', 'notes.txt'), 0x1),
+            ((), 0x20),
+            (('.venv',), 0x40),
+            (('..', 'another spelling', 'x.txt'), FS_FILE),
+        ):
             with self.subTest(path=path, flags=flags):
                 self.event(*path, flags=flags)
                 self.assertEqual(self.scans([]), 1)
@@ -185,8 +194,10 @@ class TestFSEvents(ChangedFiles):
         write(self.p('.claude', 'w', 'pyproject.toml'), TY_TABLE)
         self.relay.project_frames(to_uri(self.p('.claude', 'w', 'x.py')))
         self.assertEqual(self.scans([]), 2)
-        self.assertEqual([s.roots for s in self.streams],
-                         [[os.fsencode(os.path.realpath(f)) for f in (self.root, self.p('.claude', 'w'))]])
+        self.assertEqual(
+            [s.roots for s in self.streams],
+            [[os.fsencode(os.path.realpath(f)) for f in (self.root, self.p('.claude', 'w'))]],
+        )
         self.assertIsNot(self.streams[-1], first)
         self.assertGreater(Stream.marker, number)
         self.event('.claude', 'w', 'x.py')
@@ -243,6 +254,7 @@ class TestStream(ChangedFiles):
 
     def test_a_stream_that_macos_refuses_is_given_back(self):
         for refused in ('CFArrayCreate', 'FSEventStreamStart'):
+
             def library(path, real=ctypes.CDLL, refused=refused):
                 found = real(path)
                 setattr(found, refused, lambda *_: None)
@@ -257,11 +269,13 @@ class TestStream(ChangedFiles):
         self.assertEqual(true_path(self.p('pipe')), os.fsencode(self.p('pipe')))
 
     def test_the_process_can_end_with_a_stream(self):
-        code = ("import sys\n"
-                "from ty_lsp.watch.common import true_path\n"
-                "from ty_lsp.watch.fsevents import Stream\n"
-                "s = Stream([true_path(sys.argv[1])])\n"
-                "for i in range(200): open(f'{sys.argv[1]}/m{i}.py', 'w').close()")
+        code = (
+            'import sys\n'
+            'from ty_lsp.watch.common import true_path\n'
+            'from ty_lsp.watch.fsevents import Stream\n'
+            's = Stream([true_path(sys.argv[1])])\n'
+            "for i in range(200): open(f'{sys.argv[1]}/m{i}.py', 'w').close()"
+        )
         for _ in range(5):
             done = subprocess.run([sys.executable, '-c', code, self.root], cwd=os.path.dirname(BIN))
             self.assertEqual(done.returncode, 0)

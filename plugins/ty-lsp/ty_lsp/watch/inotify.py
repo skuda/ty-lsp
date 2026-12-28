@@ -49,7 +49,7 @@ class Inotify(Watch):
         at = 0
         while at < len(data):
             _, mask, _, size = struct.unpack_from('iIII', data, at)
-            name = os.fsdecode(data[at + 16:at + 16 + size].rstrip(b'\0'))
+            name = os.fsdecode(data[at + 16 : at + 16 + size].rstrip(b'\0'))
             at += 16 + size
             if not name or scanned(name, mask & IN_ISDIR):
                 return True

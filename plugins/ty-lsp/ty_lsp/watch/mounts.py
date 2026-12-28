@@ -4,9 +4,16 @@ import re
 
 class Mount(ctypes.Structure):
     """struct statfs of macOS with 64-bit inode numbers."""
-    _fields_ = [('sizes', ctypes.c_uint32 * 2), ('counts', ctypes.c_uint64 * 5), ('numbers', ctypes.c_uint32 * 6),
-                ('kind', ctypes.c_char * 16), ('point', ctypes.c_char * 1024), ('source', ctypes.c_char * 1024),
-                ('rest', ctypes.c_uint32 * 8)]
+
+    _fields_ = [
+        ('sizes', ctypes.c_uint32 * 2),
+        ('counts', ctypes.c_uint64 * 5),
+        ('numbers', ctypes.c_uint32 * 6),
+        ('kind', ctypes.c_char * 16),
+        ('point', ctypes.c_char * 1024),
+        ('source', ctypes.c_char * 1024),
+        ('rest', ctypes.c_uint32 * 8),
+    ]
 
 
 def linux_mounts(mountinfo='/proc/self/mountinfo'):

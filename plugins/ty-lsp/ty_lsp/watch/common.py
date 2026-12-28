@@ -5,8 +5,9 @@ import time
 
 from ty_lsp.scan import fingerprint, look
 
-LOCAL_FILESYSTEMS = ({b'apfs', b'hfs'} if sys.platform == 'darwin' else
-                     {b'ext2', b'ext3', b'ext4', b'btrfs', b'xfs', b'tmpfs'})  # see Watch
+LOCAL_FILESYSTEMS = (
+    {b'apfs', b'hfs'} if sys.platform == 'darwin' else {b'ext2', b'ext3', b'ext4', b'btrfs', b'xfs', b'tmpfs'}
+)  # see Watch
 RESCAN_SECS = 60  # see Watch
 
 
@@ -90,5 +91,9 @@ class Watch:
         return st
 
     def changed(self):
-        return (not self.sure or time.monotonic() - self.made > RESCAN_SECS or self.event()
-                or any(look(path) != seen for path, seen in self.noted.items()))
+        return (
+            not self.sure
+            or time.monotonic() - self.made > RESCAN_SECS
+            or self.event()
+            or any(look(path) != seen for path, seen in self.noted.items())
+        )

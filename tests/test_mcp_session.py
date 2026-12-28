@@ -5,8 +5,8 @@ import textwrap
 import time
 import unittest.mock
 
-from support import FAKE_IO, Tree, write
 from mcp_support import Client
+from support import FAKE_IO, Tree, write
 from ty_lsp.mcp import session
 from ty_lsp.mcp.session import ToolError, Ty
 from ty_lsp.mcp.tools import Tools
@@ -16,7 +16,7 @@ from ty_lsp.mcp.tools import Tools
 # `edit` first asks the client to change a file; `deaf` stops reading after initialize, logs its pid and ignores a
 # SIGTERM; `utf-16` counts columns in that encoding; `uncompared` sends the notification of a relay that does not
 # compare its folder; `complains` shows an error twice, and a warning; `slow-start` does not answer initialize.
-FAKE_TY = FAKE_IO + textwrap.dedent('''\
+FAKE_TY = FAKE_IO + textwrap.dedent("""\
     mode = os.environ['FAKE_MODE']
     if mode == 'deaf':
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -51,13 +51,18 @@ FAKE_TY = FAKE_IO + textwrap.dedent('''\
                 send({'id': 'e1', 'method': 'workspace/applyEdit', 'params': {'edit': {}}})
                 open(os.environ['FAKE_LOG'], 'w').write(json.dumps(read()))
             send({'id': msg['id'], 'result': []})
-''')
+""")
 
 
 class TestWithAFakeTy(Tree):
     def tools(self, mode):
-        env = unittest.mock.patch.dict(os.environ, TY_LSP_BIN=self.fake_ty(FAKE_TY), FAKE_MODE=mode,
-                                       FAKE_LOG=self.p('log'), TY_LSP_MEMORY_MAX='off')
+        env = unittest.mock.patch.dict(
+            os.environ,
+            TY_LSP_BIN=self.fake_ty(FAKE_TY),
+            FAKE_MODE=mode,
+            FAKE_LOG=self.p('log'),
+            TY_LSP_MEMORY_MAX='off',
+        )
         env.start()
         self.addCleanup(env.stop)
         tools = Tools(self.root)
@@ -189,8 +194,10 @@ class TestWithAFakeTy(Tree):
     def test_a_start_that_takes_too_long_says_that_it_begins_again(self):
         tools = self.tools('slow-start')
         began = time.monotonic()
-        with unittest.mock.patch.object(session, 'CALL_SECS', 0.5), \
-                self.assertRaisesRegex(ToolError, 'did not start within 0.5 s and was stopped'):
+        with (
+            unittest.mock.patch.object(session, 'CALL_SECS', 0.5),
+            self.assertRaisesRegex(ToolError, 'did not start within 0.5 s and was stopped'),
+        ):
             tools.call('references', {'symbol': 'x'})
         self.assertIsNone(tools.ty.server)
         self.assertLess(time.monotonic() - began, 9)  # Codex waits 10 s longer than CALL_SECS

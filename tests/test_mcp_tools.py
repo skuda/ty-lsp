@@ -1,12 +1,13 @@
 """The TestWithTy tests need a real ty (TY_LSP_TEST_BIN, else `ty` on PATH) and skip without one."""
+
 import os
 import shutil
 import textwrap
 import unittest
 import unittest.mock
 
-from support import Tree, write
 from mcp_support import MODERN_META, Client
+from support import Tree, write
 from ty_lsp.mcp import tools
 from ty_lsp.mcp.session import ToolError, Ty
 from ty_lsp.mcp.tools import UNTYPED, Tools
@@ -29,7 +30,9 @@ class TestWithTy(Tree):
         write(self.p('api', 'pkg', '__init__.py'))
         write(self.p('api', 'pkg', 'defs.py'), 'def target(x: int) -> int:\n    return x\n')
         write(self.p('api', 'pkg', 'hints.py'), 'def quiet(unused):\n    return 1\n    print()\n')
-        write(self.p('api', 'pkg', 'store.py'), textwrap.dedent('''\
+        write(
+            self.p('api', 'pkg', 'store.py'),
+            textwrap.dedent('''\
             from pkg.defs import target
 
 
@@ -49,7 +52,8 @@ class TestWithTy(Tree):
                 thing.load(0)
                 name = "😀"; store.load(1)
                 return Other().load()
-            '''))
+            '''),
+        )
         self.tools = Tools(self.root)
         self.addCleanup(self.tools.ty.stop)
 
@@ -61,13 +65,17 @@ class TestWithTy(Tree):
             self.call(name, **arguments)
 
     def test_references_by_name(self):
-        self.assertEqual(self.call('references', symbol='target'), [
-            'target: 3 places in 2 files. ' + UNTYPED,
-            'api/pkg/defs.py:1:5: def target(x: int) -> int:',
-            'api/pkg/store.py:1:22: from pkg.defs import target',
-            'api/pkg/store.py:7:16: return target(key)',
-            'Note: ty looks in one project only, here api. Others: client. To look in another one, find a use there '
-            'with callers or a text search, and pass its file and line.'])
+        self.assertEqual(
+            self.call('references', symbol='target'),
+            [
+                'target: 3 places in 2 files. ' + UNTYPED,
+                'api/pkg/defs.py:1:5: def target(x: int) -> int:',
+                'api/pkg/store.py:1:22: from pkg.defs import target',
+                'api/pkg/store.py:7:16: return target(key)',
+                'Note: ty looks in one project only, here api. Others: client. To look in another one, find a use there '
+                'with callers or a text search, and pass its file and line.',
+            ],
+        )
 
     def test_a_limit_says_what_it_left_out(self):
         got = self.call('references', symbol='target', limit=1)
@@ -75,24 +83,37 @@ class TestWithTy(Tree):
 
     def test_a_common_name_needs_a_longer_name_and_methods_are_not_mixed(self):
         for where in ({}, {'file': 'api/pkg/store.py'}):
-            self.assertRefused(r'ambiguous in api/pkg/store.py[\s\S]*Store.load \(line 5\)\nOther.load \(line 11\)',
-                               'references', symbol='load', **where)
+            self.assertRefused(
+                r'ambiguous in api/pkg/store.py[\s\S]*Store.load \(line 5\)\nOther.load \(line 11\)',
+                'references',
+                symbol='load',
+                **where,
+            )
         write(self.p('client', 'more.py'), 'def load() -> None: ...\n')
         self.assertRefused(r'3 definitions match load[\s\S]*client/more.py:1', 'references', symbol='load')
         for symbol in ('Store.load', 'pkg.store.Store.load'):
             with self.subTest(symbol=symbol):
-                self.assertEqual(self.call('callers', symbol=symbol), [
-                    f'{symbol}: 1 call. {UNTYPED}', 'api/pkg/store.py:18:23: in run: name = "😀"; store.load(1)',
-                    'Note: ty has only these folders of the workspace: api, client. Files outside them can be '
-                    'missing.'])
+                self.assertEqual(
+                    self.call('callers', symbol=symbol),
+                    [
+                        f'{symbol}: 1 call. {UNTYPED}',
+                        'api/pkg/store.py:18:23: in run: name = "😀"; store.load(1)',
+                        'Note: ty has only these folders of the workspace: api, client. Files outside them can be '
+                        'missing.',
+                    ],
+                )
         self.assertRefused('No load is defined in Missing', 'callers', symbol='Missing.load')
 
     def test_a_symbol_without_a_call_says_what_is_not_listed(self):
         self.assertRegex(self.call('callers', symbol='run')[0], f'finds no call of run .*{UNTYPED}$')
 
     def test_an_unknown_symbol_says_which_folders_ty_reads(self):
-        self.assertRefused(r'knows no symbol nothing[^\n]*\nNote: ty has only these folders of the workspace: api, '
-                           r'client\. [^\n]*$', 'references', symbol='nothing')
+        self.assertRefused(
+            r'knows no symbol nothing[^\n]*\nNote: ty has only these folders of the workspace: api, '
+            r'client\. [^\n]*$',
+            'references',
+            symbol='nothing',
+        )
 
     def test_another_ty_project_is_searched_from_a_use_in_it(self):
         write(self.p('client', 'ty.toml'), '[environment]\nextra-paths = ["../api"]\n')
@@ -143,17 +164,22 @@ class TestWithTy(Tree):
     def test_a_module_is_not_taken_for_the_first_name_in_it(self):
         write(self.p('api', 'pkg', 'first.py'), 'first = 1\n')
         write(self.p('api', 'pkg', 'mods.py'), 'from pkg import first\n')
-        self.assertEqual(self.call('definition', symbol='pkg.first', file='api/pkg/mods.py', line=1)[0],
-                         'api/pkg/first.py:1-1')
+        self.assertEqual(
+            self.call('definition', symbol='pkg.first', file='api/pkg/mods.py', line=1)[0], 'api/pkg/first.py:1-1'
+        )
 
     def test_a_use_is_found_by_file_and_line(self):
-        self.assertEqual(self.call('definition', symbol='load', file='api/pkg/store.py', line=18)[:2],
-                         ['api/pkg/store.py:5-7', '5|     def load(self, key: int) -> int:'])
+        self.assertEqual(
+            self.call('definition', symbol='load', file='api/pkg/store.py', line=18)[:2],
+            ['api/pkg/store.py:5-7', '5|     def load(self, key: int) -> int:'],
+        )
         self.assertRefused('has no load', 'definition', symbol='load', file='api/pkg/store.py', line=1)
         self.assertRefused('has 20 lines', 'definition', symbol='load', file='api/pkg/store.py', line=99)
 
     def test_a_line_with_the_name_more_than_once(self):
-        write(self.p('api', 'pkg', 'uses.py'), textwrap.dedent('''\
+        write(
+            self.p('api', 'pkg', 'uses.py'),
+            textwrap.dedent("""\
             from pkg.store import Other, Store
 
 
@@ -161,10 +187,16 @@ class TestWithTy(Tree):
                 other.load(); store.load(1)
                 print("load", store.load(2))  # load
                 return dict(load=1)
-            '''))
+            """),
+        )
         use = {'file': 'api/pkg/uses.py', 'line': 5}
-        self.assertRefused(r'more than one symbol. Pass column:\ncolumn 11: Other.load in api/pkg/store.py:11\n'
-                           r'column 25: Store.load in api/pkg/store.py:5$', 'definition', symbol='load', **use)
+        self.assertRefused(
+            r'more than one symbol. Pass column:\ncolumn 11: Other.load in api/pkg/store.py:11\n'
+            r'column 25: Store.load in api/pkg/store.py:5$',
+            'definition',
+            symbol='load',
+            **use,
+        )
         for symbol, column in (('Store.load', None), ('store.load', None), ('load', 25), ('load', 28)):
             with self.subTest(symbol=symbol, column=column):
                 place = use if column is None else {**use, 'column': column}
@@ -172,20 +204,32 @@ class TestWithTy(Tree):
         self.assertRefused('has no load at column 24', 'definition', symbol='load', column=24, **use)
         self.assertRefused('column needs line', 'definition', symbol='load', column=24)
         got = self.call('definition', symbol='load', file='api/pkg/uses.py', line=6)
-        self.assertEqual((got[0], got[-1]), (
-            'api/pkg/store.py:5-7', 'Note: line 6 of api/pkg/uses.py has load 3 times; this answer is for column 25: '
-                                    'Store.load in api/pkg/store.py:5.'))
+        self.assertEqual(
+            (got[0], got[-1]),
+            (
+                'api/pkg/store.py:5-7',
+                'Note: line 6 of api/pkg/uses.py has load 3 times; this answer is for column 25: '
+                'Store.load in api/pkg/store.py:5.',
+            ),
+        )
 
     def test_a_use_of_another_symbol_is_not_given_for_a_qualified_name(self):
         use = {'file': 'api/pkg/store.py', 'line': 19}
-        self.assertRefused(r'load on line 19 of api/pkg/store.py is not Store.load[\s\S]*Other.load in', 'callers',
-                           symbol='Store.load', **use)
+        self.assertRefused(
+            r'load on line 19 of api/pkg/store.py is not Store.load[\s\S]*Other.load in',
+            'callers',
+            symbol='Store.load',
+            **use,
+        )
         self.assertIn('1 call', self.call('callers', symbol='Other.load', **use)[0])
-        self.assertRefused('ty does not resolve load on line 17', 'callers', symbol='Store.load',
-                           file='api/pkg/store.py', line=17)
+        self.assertRefused(
+            'ty does not resolve load on line 17', 'callers', symbol='Store.load', file='api/pkg/store.py', line=17
+        )
 
     def test_a_qualified_name_in_a_comment_or_a_string_does_not_hide_the_use(self):
-        write(self.p('api', 'pkg', 'said.py'), textwrap.dedent('''\
+        write(
+            self.p('api', 'pkg', 'said.py'),
+            textwrap.dedent("""\
             from pkg.store import Other, Store
 
 
@@ -193,10 +237,13 @@ class TestWithTy(Tree):
                 store.load(1)  # Store.load
                 print("Store.load", other.load(), store.load(2))
                 other.load()  # Store.load
-            '''))
+            """),
+        )
         for line in (5, 6):
-            self.assertEqual(self.call('definition', symbol='Store.load', file='api/pkg/said.py', line=line)[0],
-                             'api/pkg/store.py:5-7')
+            self.assertEqual(
+                self.call('definition', symbol='Store.load', file='api/pkg/said.py', line=line)[0],
+                'api/pkg/store.py:5-7',
+            )
         self.assertRefused('is not Store.load', 'definition', symbol='Store.load', file='api/pkg/said.py', line=7)
 
     def test_a_call_reads_a_file_once(self):
@@ -225,8 +272,9 @@ class TestWithTy(Tree):
         got = self.call('diagnostics', file='client/main.py')
         self.assertEqual(got[0], 'client/main.py: 1 diagnostic')
         self.assertRegex(got[1], r'^2:12: error\[[a-z-]+\] ')
-        self.assertEqual(self.call('diagnostics', file=self.p('api', 'pkg', 'defs.py')),
-                         ['ty reports nothing for api/pkg/defs.py'])
+        self.assertEqual(
+            self.call('diagnostics', file=self.p('api', 'pkg', 'defs.py')), ['ty reports nothing for api/pkg/defs.py']
+        )
 
     def test_hints_for_an_editor_are_left_out(self):
         self.assertEqual(self.call('diagnostics', file='api/pkg/hints.py'), ['ty reports nothing for api/pkg/hints.py'])
@@ -234,12 +282,12 @@ class TestWithTy(Tree):
     def test_files_changed_between_calls_are_seen(self):
         self.assertIn('1 call.', self.call('callers', symbol='target')[0])
         write(self.p('api', 'pkg', 'new.py'), 'from pkg.defs import target\n\ntarget("x")\n')
-        self.assertEqual(self.call('callers', symbol='target')[1],
-                         'api/pkg/new.py:3:1: in the module body: target("x")')
+        self.assertEqual(
+            self.call('callers', symbol='target')[1], 'api/pkg/new.py:3:1: in the module body: target("x")'
+        )
         self.assertEqual(self.call('diagnostics', file='api/pkg/new.py')[0], 'api/pkg/new.py: 1 diagnostic')
         write(self.p('api', 'pkg', 'new.py'), 'from pkg.defs import target\n\ntarget(12)\n')
-        self.assertEqual(self.call('callers', symbol='target')[1],
-                         'api/pkg/new.py:3:1: in the module body: target(12)')
+        self.assertEqual(self.call('callers', symbol='target')[1], 'api/pkg/new.py:3:1: in the module body: target(12)')
         write(self.p('api', 'pkg', 'new.py'), 'x = 1\n')
         self.assertEqual(self.call('diagnostics', file='api/pkg/new.py'), ['ty reports nothing for api/pkg/new.py'])
         self.assertIn('1 call.', self.call('callers', symbol='target')[0])

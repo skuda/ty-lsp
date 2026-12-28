@@ -8,8 +8,10 @@ from support import BIN
 from ty_lsp.mcp.server import Server
 
 SCRIPT = os.path.join(BIN, 'ty-lsp-mcp')
-MODERN_META = {'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-               'io.modelcontextprotocol/clientCapabilities': {}}
+MODERN_META = {
+    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    'io.modelcontextprotocol/clientCapabilities': {},
+}
 
 
 class Client:
@@ -17,8 +19,13 @@ class Client:
 
     def __init__(self, test, tools=None, **script):
         if tools is None:
-            self.process = subprocess.Popen([sys.executable, SCRIPT, '--root', test.root], stdin=subprocess.PIPE,
-                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **script)
+            self.process = subprocess.Popen(
+                [sys.executable, SCRIPT, '--root', test.root],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                **script,
+            )
             self.to, self.back = self.process.stdin, self.process.stdout
             test.addCleanup(self.process.stderr.close)
             test.addCleanup(self.process.wait)
@@ -31,6 +38,7 @@ class Client:
             def serve():
                 with inp, out:  # at the end of the server, a waiting answer() fails and does not wait on
                     Server(tools, inp, out).serve()
+
             thread = threading.Thread(target=serve)
             thread.start()
             test.addCleanup(thread.join)
@@ -39,8 +47,11 @@ class Client:
 
     def send(self, method, params=None, **more):
         """Send a request with id=, or else a notification."""
-        self.raw(json.dumps({'jsonrpc': '2.0', 'method': method, **({} if params is None else {'params': params}),
-                             **more}).encode())
+        self.raw(
+            json.dumps(
+                {'jsonrpc': '2.0', 'method': method, **({} if params is None else {'params': params}), **more}
+            ).encode()
+        )
 
     def raw(self, line):
         self.to.write(line + b'\n')

@@ -6,6 +6,7 @@ relay runs, it writes to stderr when busctl fails, or when the limit does not sh
 within 5 s after busctl returns. Memory that ty used before the move stays counted in the
 cgroup it started in. The scope sets no MemorySwapMax (README.md, "Memory limit").
 """
+
 import os
 import pathlib
 import re
@@ -36,18 +37,40 @@ def scope_call(unit, pidfd, limit):
     """The busctl command that starts the user scope `unit` with the process of pidfd in it and
     MemoryMax=limit bytes. busctl reads an `h` argument as a descriptor number of its own, so the
     caller passes pidfd to it under the same number."""
-    return ['busctl', '--user', '--timeout=5', 'call', 'org.freedesktop.systemd1', '/org/freedesktop/systemd1',
-            'org.freedesktop.systemd1.Manager', 'StartTransientUnit', 'ssa(sv)a(sa(sv))', unit, 'fail', '3',
-            'PIDFDs', 'ah', '1', str(pidfd), 'MemoryMax', 't', str(limit),
-            'CollectMode', 's', 'inactive-or-failed', '0']
+    return [
+        'busctl',
+        '--user',
+        '--timeout=5',
+        'call',
+        'org.freedesktop.systemd1',
+        '/org/freedesktop/systemd1',
+        'org.freedesktop.systemd1.Manager',
+        'StartTransientUnit',
+        'ssa(sv)a(sa(sv))',
+        unit,
+        'fail',
+        '3',
+        'PIDFDs',
+        'ah',
+        '1',
+        str(pidfd),
+        'MemoryMax',
+        't',
+        str(limit),
+        'CollectMode',
+        's',
+        'inactive-or-failed',
+        '0',
+    ]
 
 
 def in_scope(pid, unit, limit):
     """Whether the cgroup of pid is `unit` and its memory.max is limit."""
     try:
         group = pathlib.Path(f'/proc/{pid}/cgroup').read_text().strip().split(':', 2)[2]
-        return (group.endswith('/' + unit)
-                and pathlib.Path('/sys/fs/cgroup' + group, 'memory.max').read_text().strip() == str(limit))
+        return group.endswith('/' + unit) and pathlib.Path(
+            '/sys/fs/cgroup' + group, 'memory.max'
+        ).read_text().strip() == str(limit)
     except (OSError, IndexError):
         return False
 
@@ -80,10 +103,19 @@ def cap_memory(pid, pidfd, env, run=subprocess.run, wait_secs=5.0):
             return
         unit = f'ty-lsp-{pid}.scope'
         try:
-            done = run(scope_call(unit, pidfd, limit), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.PIPE, timeout=10, pass_fds=(pidfd,))
-            reason = None if done.returncode == 0 else \
-                f'exit code {done.returncode}: {done.stderr.decode(errors="replace").strip()}'
+            done = run(
+                scope_call(unit, pidfd, limit),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=10,
+                pass_fds=(pidfd,),
+            )
+            reason = (
+                None
+                if done.returncode == 0
+                else f'exit code {done.returncode}: {done.stderr.decode(errors="replace").strip()}'
+            )
         except (OSError, subprocess.TimeoutExpired) as e:
             reason = str(e)
         if reason is not None:
@@ -94,8 +126,10 @@ def cap_memory(pid, pidfd, env, run=subprocess.run, wait_secs=5.0):
             if not alive(pidfd):
                 return
             if time.monotonic() > deadline:
-                sys.stderr.write(f'ty-lsp: ty may run without a memory limit; pid {pid} is not in {unit} with '
-                                 f'memory.max {limit} {wait_secs:g} s after busctl returned\n')
+                sys.stderr.write(
+                    f'ty-lsp: ty may run without a memory limit; pid {pid} is not in {unit} with '
+                    f'memory.max {limit} {wait_secs:g} s after busctl returned\n'
+                )
                 return
             time.sleep(0.05)
     finally:

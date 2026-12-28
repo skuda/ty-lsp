@@ -53,23 +53,39 @@ class Ty:
         self.inbox, self.outbox, self.errors = queue.Queue(), queue.Queue(), collections.deque(maxlen=5)
         self.stale, self.folders, self.missed = [], set(), 0
         self.problems.clear()
-        self.server = subprocess.Popen([sys.executable, RELAY], cwd=self.root, stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.server = subprocess.Popen(
+            [sys.executable, RELAY],
+            cwd=self.root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
         threading.Thread(target=self.write_messages, args=(self.server.stdin, self.outbox), daemon=True).start()
-        self.readers = [threading.Thread(target=self.read_answers, args=(self.server, self.inbox, self.outbox),
-                                         daemon=True),
-                        threading.Thread(target=self.read_errors, args=(self.server, self.errors), daemon=True)]
+        self.readers = [
+            threading.Thread(target=self.read_answers, args=(self.server, self.inbox, self.outbox), daemon=True),
+            threading.Thread(target=self.read_errors, args=(self.server, self.errors), daemon=True),
+        ]
         for reader in self.readers:
             reader.start()
-        result = self.request('initialize', {
-            'processId': os.getpid(), 'rootUri': to_uri(self.root), 'rootPath': self.root,
-            'workspaceFolders': [{'uri': to_uri(self.root), 'name': os.path.basename(self.root)}],
-            'capabilities': {
-                'general': {'positionEncodings': ['utf-32']},
-                'workspace': {'configuration': True, 'workspaceFolders': True},
-                'textDocument': {'definition': {'linkSupport': True}, 'diagnostic': {},
-                                 'documentSymbol': {'hierarchicalDocumentSymbolSupport': True},
-                                 'hover': {'contentFormat': ['markdown', 'plaintext']}}}})
+        result = self.request(
+            'initialize',
+            {
+                'processId': os.getpid(),
+                'rootUri': to_uri(self.root),
+                'rootPath': self.root,
+                'workspaceFolders': [{'uri': to_uri(self.root), 'name': os.path.basename(self.root)}],
+                'capabilities': {
+                    'general': {'positionEncodings': ['utf-32']},
+                    'workspace': {'configuration': True, 'workspaceFolders': True},
+                    'textDocument': {
+                        'definition': {'linkSupport': True},
+                        'diagnostic': {},
+                        'documentSymbol': {'hierarchicalDocumentSymbolSupport': True},
+                        'hover': {'contentFormat': ['markdown', 'plaintext']},
+                    },
+                },
+            },
+        )
         # A column of the MCP server is an index into a str. LSP lets a server answer with utf-16 columns instead.
         encoding = ((result or {}).get('capabilities') or {}).get('positionEncoding') or 'utf-16'
         if encoding != 'utf-32':
@@ -113,8 +129,11 @@ class Ty:
         method = msg['method']
         if method == 'workspace/configuration':
             return {'result': [None] * len(msg['params']['items'])}
-        if method in ('client/registerCapability', 'client/unregisterCapability', 'window/workDoneProgress/create') \
-                or method.endswith('/refresh'):
+        if method in (
+            'client/registerCapability',
+            'client/unregisterCapability',
+            'window/workDoneProgress/create',
+        ) or method.endswith('/refresh'):
             return {'result': None}
         return {'error': {'code': -32601, 'message': f'{method} is not supported'}}
 
@@ -154,22 +173,34 @@ class Ty:
                     raise Cancelled
                 self.missed += 1
                 if method == 'initialize':  # begin() stops it
-                    raise ToolError(f'ty did not start within {CALL_SECS} s and was stopped. The next call starts it '
-                                    'from the beginning.')
+                    raise ToolError(
+                        f'ty did not start within {CALL_SECS} s and was stopped. The next call starts it '
+                        'from the beginning.'
+                    )
                 if self.missed == MAX_MISSED:
                     self.stop(HURRY_SECS)
-                    raise ToolError(f'ty did not answer {MAX_MISSED} calls in a row and was stopped. The next call '
-                                    'starts it again.')
-                raise ToolError(f'ty did not answer {method} within {CALL_SECS} s. It can still be reading the '
-                                'project; call the tool again.')
+                    raise ToolError(
+                        f'ty did not answer {MAX_MISSED} calls in a row and was stopped. The next call starts it again.'
+                    )
+                raise ToolError(
+                    f'ty did not answer {method} within {CALL_SECS} s. It can still be reading the '
+                    'project; call the tool again.'
+                )
             try:
                 msg = self.inbox.get(timeout=left)
             except queue.Empty:
                 continue
             if msg is None:
                 code = self.stop()
-                raise ToolError('\n'.join([f'ty stopped (exit code {code}) during {method}. The next call starts it '
-                                           'again. Its last messages:', *(self.errors or ['(none)'])]))
+                raise ToolError(
+                    '\n'.join(
+                        [
+                            f'ty stopped (exit code {code}) during {method}. The next call starts it '
+                            'again. Its last messages:',
+                            *(self.errors or ['(none)']),
+                        ]
+                    )
+                )
             if msg.get('id') == wanted:  # else a late answer to a request that timed out, or cancel()
                 self.missed = 0
                 return msg
@@ -223,6 +254,10 @@ class Ty:
         uri = to_uri(path)
         if uri not in self.opened:
             self.opened.add(uri)
-            self.send({'method': 'textDocument/didOpen', 'params': {'textDocument': {
-                'uri': uri, 'languageId': 'python', 'version': 1, 'text': text}}})
+            self.send(
+                {
+                    'method': 'textDocument/didOpen',
+                    'params': {'textDocument': {'uri': uri, 'languageId': 'python', 'version': 1, 'text': text}},
+                }
+            )
         return uri

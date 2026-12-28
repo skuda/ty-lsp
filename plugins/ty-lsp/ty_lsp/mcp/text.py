@@ -23,7 +23,7 @@ def module_parts(path):
 
 
 def ends_with(parts, tail):
-    return not tail or parts[-len(tail):] == tail
+    return not tail or parts[-len(tail) :] == tail
 
 
 def flatten(symbols, above=()):

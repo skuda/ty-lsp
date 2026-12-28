@@ -33,17 +33,21 @@ class Tools:
             self.files = {}
 
     def warnings(self):
-        return [f'Note: {self.shown(folder)} is too large to compare with the disk, so this answer '
-                'can miss a change that was made after ty started.' for folder in self.ty.stale] + [
-            f'Note: ty reported an error since it started: {clip(text)}' for text in list(self.ty.problems)]
+        return [
+            f'Note: {self.shown(folder)} is too large to compare with the disk, so this answer '
+            'can miss a change that was made after ty started.'
+            for folder in self.ty.stale
+        ] + [f'Note: ty reported an error since it started: {clip(text)}' for text in list(self.ty.problems)]
 
     def folders(self):
         """Says which folders ty has, when the root is not one of them."""
         known = sorted(self.ty.folders)
         if not known or self.root in known:
             return []
-        return [f'Note: ty has only these folders of the workspace: {", ".join(map(self.shown, known))}. Files outside '
-                'them can be missing.']
+        return [
+            f'Note: ty has only these folders of the workspace: {", ".join(map(self.shown, known))}. Files outside '
+            'them can be missing.'
+        ]
 
     def one_project(self, path):
         """Names the other projects, for a request that ty answers from the project of path. A project can have the
@@ -54,8 +58,10 @@ class Tools:
             return []
         here = 'that of ' + self.shown(path) if own is None else self.shown(own)
         others = [self.shown(f) for f in known if f != own]
-        return [f'Note: ty looks in one project only, here {here}. Others: {", ".join(others) or "not known"}. To look '
-                'in another one, find a use there with callers or a text search, and pass its file and line.']
+        return [
+            f'Note: ty looks in one project only, here {here}. Others: {", ".join(others) or "not known"}. To look '
+            'in another one, find a use there with callers or a text search, and pass its file and line.'
+        ]
 
     # Paths and source lines
 
@@ -114,8 +120,10 @@ class Tools:
             head = f'{symbol} is ambiguous in {self.shown(path)}. Pass file and line of one of these:'
             raise ToolError('\n'.join([head, *listed]))
         if len(found) > 1:
-            self.notes.append(f'Note: {self.shown(path)} defines {symbol} on lines {", ".join(map(str, rows))}; '
-                              f'this answer is for line {rows[0]}.')
+            self.notes.append(
+                f'Note: {self.shown(path)} defines {symbol} on lines {", ".join(map(str, rows))}; '
+                f'this answer is for line {rows[0]}.'
+            )
         return uri, first['selectionRange']['start']
 
     def symbols(self, uri):
@@ -123,8 +131,11 @@ class Tools:
 
     def defined(self, path, parts):
         """[(names, symbol)] for the symbols of the file that the dotted name parts means."""
-        return [(names, s) for names, s in self.symbols(to_uri(path))
-                if names[-1] == parts[-1] and ends_with(module_parts(path) + names, parts)]
+        return [
+            (names, s)
+            for names, s in self.symbols(to_uri(path))
+            if names[-1] == parts[-1] and ends_with(module_parts(path) + names, parts)
+        ]
 
     def locate_on_line(self, parts, path, line, column):
         uri, last = self.open(path), parts[-1]
@@ -135,11 +146,14 @@ class Tools:
         def starts(name):
             found = [m.end() - len(last) for m in re.finditer(rf'(?<!\w){re.escape(name)}(?!\w)', lines[line - 1])]
             return [c for c in found if column is None or c <= column - 1 < c + len(last)]
+
         written, uses = starts('.'.join(parts)), starts(last)
         where = f'line {line} of {self.shown(path)}'
         if not uses:
-            raise ToolError(f'{where} has no {last}{"" if column is None else f" at column {column}"}: '
-                            f'{clip(lines[line - 1].strip())}')
+            raise ToolError(
+                f'{where} has no {last}{"" if column is None else f" at column {column}"}: '
+                f'{clip(lines[line - 1].strip())}'
+            )
         if len(uses) > 1 or not written:
             uses = self.resolved(parts, uri, line, written, uses, where)
         return uri, {'line': line - 1, 'character': uses[0]}
@@ -150,8 +164,14 @@ class Tools:
         for columns in (written, sorted(set(uses) - set(written))):
             targets = {}  # what ty resolves to -> the columns
             for column in columns:
-                key = tuple(sorted(self.target(link) for link in self.links(
-                    {'textDocument': {'uri': uri}, 'position': {'line': line - 1, 'character': column}})))
+                key = tuple(
+                    sorted(
+                        self.target(link)
+                        for link in self.links(
+                            {'textDocument': {'uri': uri}, 'position': {'line': line - 1, 'character': column}}
+                        )
+                    )
+                )
                 if key:
                     targets.setdefault(key, []).append(column)
             if targets:
@@ -159,17 +179,30 @@ class Tools:
         else:
             raise ToolError(f'ty does not resolve {parts[-1]} on {where}')
         names = {key: [self.name_at(*place) for place in key] for key in targets}
-        fitting = [key for key in targets
-                   if columns is written or any(ends_with(n, parts) for n, _ in names[key])]
+        fitting = [key for key in targets if columns is written or any(ends_with(n, parts) for n, _ in names[key])]
         if len(fitting) != 1:
-            head = (f'{where} has {".".join(parts)} for more than one symbol. Pass column:' if fitting else
-                    f'{parts[-1]} on {where} is not {".".join(parts)}. Pass the name as the line has it, and column:')
-            raise ToolError('\n'.join([head, *(f'column {", ".join(str(c + 1) for c in targets[key])}: '
-                                               f'{names[key][0][1]}' for key in fitting or targets)]))
+            head = (
+                f'{where} has {".".join(parts)} for more than one symbol. Pass column:'
+                if fitting
+                else f'{parts[-1]} on {where} is not {".".join(parts)}. Pass the name as the line has it, and column:'
+            )
+            raise ToolError(
+                '\n'.join(
+                    [
+                        head,
+                        *(
+                            f'column {", ".join(str(c + 1) for c in targets[key])}: {names[key][0][1]}'
+                            for key in fitting or targets
+                        ),
+                    ]
+                )
+            )
         found = targets[fitting[0]]
         if len(columns) > 1:
-            self.notes.append(f'Note: {where} has {parts[-1]} {len(uses)} times; this answer is for column '
-                              f'{found[0] + 1}: {names[fitting[0]][0][1]}.')
+            self.notes.append(
+                f'Note: {where} has {parts[-1]} {len(uses)} times; this answer is for column '
+                f'{found[0] + 1}: {names[fitting[0]][0][1]}.'
+            )
         return found
 
     @staticmethod
@@ -182,8 +215,11 @@ class Tools:
     def name_at(self, uri, line, character, module):
         """(module and symbol names, text for the model) of the definition that starts at the position."""
         path, start = to_path(uri), {'line': line, 'character': character}
-        names = [] if module else next(
-            (names for names, s in self.symbols(uri) if s['selectionRange']['start'] == start), [])
+        names = (
+            []
+            if module
+            else next((names for names, s in self.symbols(uri) if s['selectionRange']['start'] == start), [])
+        )
         return module_parts(path) + names, f'{".".join(names) or "defined"} in {self.shown(path)}:{line + 1}'
 
     def links(self, target):
@@ -194,32 +230,52 @@ class Tools:
         """The one file of the workspace that defines the symbol."""
         name = parts[-1]
         near = self.ty.request('workspace/symbol', {'query': name}) or []
-        found = {(to_path(s['location']['uri']), s['location']['range']['start']['line'],
-                  s['location']['range']['start']['character']) for s in near if s['name'] == name}
+        found = {
+            (
+                to_path(s['location']['uri']),
+                s['location']['range']['start']['line'],
+                s['location']['range']['start']['character'],
+            )
+            for s in near
+            if s['name'] == name
+        }
         places = [(path, ln) for path, ln, _ in sorted(found)]  # ty gives a place once for each project that has it
         if not places:
             similar = sorted({s['name'] for s in near}, key=lambda n: (len(n), n))[:10]
-            raise ToolError('\n'.join([
-                f'ty knows no symbol {name} in the workspace. Pass file and line for a local name or a dependency.'
-                + (f' Similar names: {", ".join(similar)}' if similar else ''), *self.folders()]))
+            raise ToolError(
+                '\n'.join(
+                    [
+                        f'ty knows no symbol {name} in the workspace. Pass file and line for a local name or a dependency.'
+                        + (f' Similar names: {", ".join(similar)}' if similar else ''),
+                        *self.folders(),
+                    ]
+                )
+            )
         matches, verb = places, 'match'
         for q in reversed(parts[:-1]):  # by file only: which name is in which needs the outline of the file
             if not all(q in module_parts(path) for path, _ in matches):
-                holding = {to_path(s['location']['uri'])
-                           for s in self.ty.request('workspace/symbol', {'query': q}) or [] if s['name'] == q}
+                holding = {
+                    to_path(s['location']['uri'])
+                    for s in self.ty.request('workspace/symbol', {'query': q}) or []
+                    if s['name'] == q
+                }
                 matches = [(path, ln) for path, ln in matches if path in holding or q in module_parts(path)]
         files = sorted({path for path, _ in matches})
         if len(files) > MAX_CHECKED:
             verb = 'can match'
         elif len(parts) > 1:
-            matches = [(path, s['selectionRange']['start']['line']) for path in files
-                       for _, s in self.defined(path, parts)]
+            matches = [
+                (path, s['selectionRange']['start']['line']) for path in files for _, s in self.defined(path, parts)
+            ]
             files = sorted({path for path, _ in matches})
         if len(files) == 1:
             return files[0]
         rows = [f'{self.shown(path)}:{ln + 1}' for path, ln in matches or places]
-        head = (f'{len(rows)} definitions {verb} {".".join(parts)}. Pass file, or a longer name such as Class.{name}:'
-                if matches else f'No {name} is defined in {".".join(parts[:-1])}. ty knows {len(rows)} elsewhere:')
+        head = (
+            f'{len(rows)} definitions {verb} {".".join(parts)}. Pass file, or a longer name such as Class.{name}:'
+            if matches
+            else f'No {name} is defined in {".".join(parts[:-1])}. ty knows {len(rows)} elsewhere:'
+        )
         raise ToolError('\n'.join([head, *rows[:MAX_LISTED], *(['...'] if len(rows) > MAX_LISTED else [])]))
 
     def at(self, symbol, file, line, column):
@@ -234,8 +290,7 @@ class Tools:
         found = self.ty.request('textDocument/references', {**target, 'context': {'includeDeclaration': True}})
         if not found:
             raise ToolError(f'ty resolves no symbol at {place}')
-        rows = sorted((to_path(r['uri']), r['range']['start']['line'], r['range']['start']['character'])
-                      for r in found)
+        rows = sorted((to_path(r['uri']), r['range']['start']['line'], r['range']['start']['character']) for r in found)
         files = len({r[0] for r in rows})
         self.notes += self.one_project(to_path(target['textDocument']['uri']))
         return self.listing(f'{symbol}: {count(len(rows), "place")} in {count(files, "file")}. {UNTYPED}', rows, limit)
@@ -250,8 +305,14 @@ class Tools:
             for call in self.ty.request('callHierarchy/incomingCalls', {'item': item}) or []:
                 caller, module = call['from'], call['from'].get('kind') == 2
                 for r in call['fromRanges']:
-                    rows.add((to_path(caller['uri']), r['start']['line'], r['start']['character'],
-                              ' in the module body:' if module else f' in {caller["name"]}:'))
+                    rows.add(
+                        (
+                            to_path(caller['uri']),
+                            r['start']['line'],
+                            r['start']['character'],
+                            ' in the module body:' if module else f' in {caller["name"]}:',
+                        )
+                    )
         self.notes += self.folders()
         if not rows:
             return f'ty finds no call of {symbol} ({place}). {UNTYPED}'
@@ -266,7 +327,7 @@ class Tools:
         for link in found:
             uri, whole = link['targetUri'], link['targetRange']
             path, first, last = to_path(uri), whole['start']['line'], whole['end']['line']
-            lines = self.read(path)[1][first:min(last + 1, first + MAX_SOURCE_LINES)]
+            lines = self.read(path)[1][first : min(last + 1, first + MAX_SOURCE_LINES)]
             block = [f'{self.shown(path)}:{first + 1}-{last + 1}']
             block += [f'{first + 1 + i}| {clip(text)}' for i, text in enumerate(lines)]
             if last - first >= MAX_SOURCE_LINES:
@@ -291,9 +352,14 @@ class Tools:
         items = [d for d in found if d.get('severity') != 4]
         if not items:
             return f'ty reports nothing for {self.shown(path)}'
-        return '\n'.join([f'{self.shown(path)}: {count(len(items), "diagnostic")}'] + [
-            f'{d["range"]["start"]["line"] + 1}:{d["range"]["start"]["character"] + 1}: '
-            f'{severity.get(d.get("severity"), "error")}[{d.get("code")}] {d["message"]}' for d in items])
+        return '\n'.join(
+            [f'{self.shown(path)}: {count(len(items), "diagnostic")}']
+            + [
+                f'{d["range"]["start"]["line"] + 1}:{d["range"]["start"]["character"] + 1}: '
+                f'{severity.get(d.get("severity"), "error")}[{d.get("code")}] {d["message"]}'
+                for d in items
+            ]
+        )
 
     def listing(self, head, rows, limit):
         """rows: the arguments of place() for each result, sorted"""

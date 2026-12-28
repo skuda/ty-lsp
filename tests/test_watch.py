@@ -45,17 +45,20 @@ class TestWatch(ChangedFiles):
         edit, new = self.p('pkg', 'edit.py'), self.p('pkg', 'new.py')
         write(self.p('.tmp'), 'a = 22\n')
         for change, report in [
-                (lambda: os.utime(edit, (1, 1)), [('pkg/edit.py', 2)]),
-                (lambda: os.chmod(edit, 0o600), [('pkg/edit.py', 2)]),
-                (lambda: os.replace(self.p('.tmp'), edit), [('pkg/edit.py', 2)]),
-                (lambda: os.rename(edit, new), [('pkg/edit.py', 3), ('pkg/new.py', 1)]),
-                (lambda: os.rename(new, self.p('pkg', 'new.txt')), [('pkg/new.py', 3)]),
-                (lambda: os.unlink(self.p('pkg', 'gone.py')), [('pkg/gone.py', 3)]),
-                (lambda: os.mkdir(self.p('sub')), [('sub', 1)]),
-                (lambda: write(self.p('sub', 'deep.py')), [('sub/deep.py', 1)]),
-                (lambda: os.rename(self.p('sub'), self.p('sub2')),
-                 [('sub', 3), ('sub/deep.py', 3), ('sub2', 1), ('sub2/deep.py', 1)]),
-                (lambda: write(self.p('sub2', 'deep.py'), 'b = 2\n'), [('sub2/deep.py', 2)])]:
+            (lambda: os.utime(edit, (1, 1)), [('pkg/edit.py', 2)]),
+            (lambda: os.chmod(edit, 0o600), [('pkg/edit.py', 2)]),
+            (lambda: os.replace(self.p('.tmp'), edit), [('pkg/edit.py', 2)]),
+            (lambda: os.rename(edit, new), [('pkg/edit.py', 3), ('pkg/new.py', 1)]),
+            (lambda: os.rename(new, self.p('pkg', 'new.txt')), [('pkg/new.py', 3)]),
+            (lambda: os.unlink(self.p('pkg', 'gone.py')), [('pkg/gone.py', 3)]),
+            (lambda: os.mkdir(self.p('sub')), [('sub', 1)]),
+            (lambda: write(self.p('sub', 'deep.py')), [('sub/deep.py', 1)]),
+            (
+                lambda: os.rename(self.p('sub'), self.p('sub2')),
+                [('sub', 3), ('sub/deep.py', 3), ('sub2', 1), ('sub2/deep.py', 1)],
+            ),
+            (lambda: write(self.p('sub2', 'deep.py'), 'b = 2\n'), [('sub2/deep.py', 2)]),
+        ]:
             change()
             self.assertEqual(self.scans(report), 1)
             self.assertEqual(self.scans([]), 0)
@@ -241,8 +244,13 @@ class TestWatch(ChangedFiles):
                 os.unlink(self.p('pkg', name))
                 self.assertEqual(self.scans([]), 1)
                 write(self.p('pkg', 'edit.py'), f'# {name}\n')
-                with unittest.mock.patch.object(os, 'scandir', side_effect=lambda path, result=result: (
-                        real(path) if path != sub else unittest.mock.Mock(side_effect=[result])())):
+                with unittest.mock.patch.object(
+                    os,
+                    'scandir',
+                    side_effect=lambda path, result=result: (
+                        real(path) if path != sub else unittest.mock.Mock(side_effect=[result])()
+                    ),
+                ):
                     self.assertEqual(self.scans([]), 1)
                 self.bodies(self.did_close(self.p('pkg', name)))
                 self.assertEqual(self.scans([('pkg/edit.py', 2), (f'pkg/{name}', 3)]), 1)
