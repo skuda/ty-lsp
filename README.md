@@ -307,7 +307,7 @@ other settings of Pyright were not measured.
 From the repository root, run:
 
 ```sh
-python3 -m unittest discover -s plugins/ty-lsp -v
+python3 -m unittest discover -s tests -v
 ```
 
 The relay tests use stand-ins for `ty server`. The live systemd scope tests skip when
