@@ -657,7 +657,7 @@ class TestChangedFilesWithoutInotify(TestChangedFiles):
         self.assertFalse(self.relay.watch.sure)
 
 
-inotify_only = unittest.skipUnless(sys.platform == 'linux', 'inotify is of Linux')
+linux_only = unittest.skipUnless(sys.platform == 'linux', 'inotify and the file mountinfo are of Linux')
 
 
 @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'other systems always compare')
@@ -757,13 +757,13 @@ class TestWatch(ChangedFiles):
         self.bodies(self.did_close(self.p('pkg', 'edit.py')))
         self.assertEqual(self.scans([]), 0)
 
-    @inotify_only
+    @linux_only
     def test_dropped_events_start_a_comparison(self):
         with unittest.mock.patch.object(srv.os, 'read', return_value=struct.pack('iIII', -1, 0x4000, 0, 0)):
             self.assertEqual(self.scans([]), 1)  # IN_Q_OVERFLOW
         self.assertEqual(self.scans([]), 0)
 
-    @inotify_only
+    @linux_only
     def test_events_that_do_not_matter_and_do_not_end_do_not_hold_a_request(self):
         event = struct.pack('iIII16s', 1, 0x2, 0, 16, b'some.log')
         with unittest.mock.patch.object(srv.os, 'read', return_value=event):
@@ -771,6 +771,7 @@ class TestWatch(ChangedFiles):
         with unittest.mock.patch.object(srv.os, 'read', return_value=event * (srv.EVENTS_SIZE // 32)):
             self.assertTrue(self.relay.watch.changed())  # an event that matters can wait behind these
 
+    @linux_only  # FSEvents reports the new link
     def test_an_old_scan_is_repeated(self):
         # a hard link outside the folder that is newer than the scan: inotify tells the relay nothing
         link = self.outside()
@@ -891,7 +892,7 @@ class TestWatch(ChangedFiles):
         libc = unittest.mock.Mock(inotify_init1=real.inotify_init1, inotify_add_watch=add)
         return unittest.mock.patch.object(srv.ctypes, 'CDLL', return_value=libc)
 
-    @inotify_only
+    @linux_only
     def test_each_request_compares_until_each_directory_has_a_watch(self):
         with self.refuse_watches(errno.EACCES):
             write(self.p('pkg', 'edit.py'), 'a = 22\n')
@@ -900,7 +901,7 @@ class TestWatch(ChangedFiles):
         self.assertEqual(self.scans([]), 1)
         self.assertEqual(self.scans([]), 0)
 
-    @inotify_only
+    @linux_only
     def test_without_watches_left_each_request_compares(self):
         self.addCleanup(setattr, srv.Inotify, 'full', False)
         with self.refuse_watches(errno.ENOSPC):
@@ -920,7 +921,8 @@ class TestWatch(ChangedFiles):
                 self.assertRaises(OSError, os.fstat, self.relay.watch.fd)
             self.request()
             write(self.p('many', 'm1.py'), 'a = 22\n')
-            self.assertFalse(self.relay.watch.changed())
+            if sys.platform == 'linux':  # an FSEvents stream still has the folder, and the scan is a short one
+                self.assertFalse(self.relay.watch.changed())
             target = self.outside()
             write(target, TY_TABLE + 'unresolved-import = "ignore"\n')
             os.unlink(self.p('pyproject.toml'))
@@ -1084,6 +1086,7 @@ class TestStream(ChangedFiles):
 
 
 class TestLocalFilesystems(Tree):
+    @linux_only
     def test_only_local_filesystems_are_watched(self):
         root = self.p('w s')
         os.mkdir(root)
