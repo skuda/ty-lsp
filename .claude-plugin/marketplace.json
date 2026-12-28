@@ -1,0 +1,13 @@
+{
+  "name": "ty-lsp",
+  "owner": {
+    "name": "skuda"
+  },
+  "plugins": [
+    {
+      "name": "ty-lsp",
+      "source": "./plugins/ty-lsp",
+      "description": "Use Astral's ty as the Python language server in Claude Code, with a relay for nested projects, worktrees, and files changed on disk."
+    }
+  ]
+}

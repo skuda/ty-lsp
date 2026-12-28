@@ -1,0 +1,15 @@
+{
+  "name": "ty-lsp",
+  "version": "0.4.0",
+  "description": "ty (Astral) as the Python language server for Claude Code, through a relay. See the repository README.",
+  "lspServers": {
+    "ty": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/ty-lsp-server",
+      "extensionToLanguage": {
+        ".py": "python",
+        ".pyi": "python"
+      },
+      "workspaceFolder": "${TY_LSP_ROOT:-}"
+    }
+  }
+}

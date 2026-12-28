@@ -1,0 +1,845 @@
+#!/usr/bin/env python3
+"""A read-only MCP server that answers Python code questions with ty, for agents without an LSP client.
+
+The agent starts this script and talks MCP over stdio. The script starts bin/ty-lsp-server (the relay)
+as its language server, so the project search, the disk synchronization and the memory limit are the
+relay's. The relay and ty start with the first tool call, and again with the next call after they
+stopped.
+
+The tools take a symbol by name, so the model needs no column. A symbol without a file is looked up
+with workspace/symbol. The position that goes to ty is the selectionRange of
+textDocument/documentSymbol: ty gives workspace/symbol results the range of the whole definition, and
+it found no references at the `def` keyword where that range starts (ty 1.5.0, tested 2026-12-26).
+
+A name with a line is a place of use. When the line has the name more than once, the definitions that ty
+gives for the uses tell them apart.
+
+A call opens the file of the position, or the file of the diagnostics, and closes it at its end. ty 1.5.0
+answered a diagnostics request for a file that was not open with an empty list, also when the file had an
+error (tested 2026-12-26). The outlines of other files are asked for without opening them.
+
+ty 1.5.0 looks for references only in the project of the file that it is asked about (tested 2026-12-28),
+so the answer names the other projects.
+
+MCP: revision 2026-07-28, where each request names its protocol version, and the revisions of LEGACY,
+which start with an initialize request. Tool calls run one at a time in a thread of their own, so the
+main thread sees a cancellation, or the end of stdin, during a call.
+"""
+import argparse
+import collections
+import importlib.machinery
+import importlib.util
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import traceback
+
+VERSION = '0.4.0'
+MODERN = '2026-07-28'
+LEGACY = ('2025-11-25', '2025-06-18', '2024-11-05')
+META = 'io.modelcontextprotocol/'
+CALL_SECS = 50  # from the receipt of a tool call to its answer; Codex stops waiting after 60 s by default
+STOP_SECS = 5  # for the relay to end by itself, and again after a SIGTERM
+HURRY_SECS = 1  # the same after a call that used its time, so that the answer comes before those 60 s
+MAX_MISSED = 3  # calls in a row without an answer, before ty is started again
+MAX_LISTED = 20  # candidates in an error message
+MAX_CHECKED = 50  # files that can define a dotted name; the relay looks for disk changes before each request
+MAX_SOURCE_LINES = 60  # of one definition
+MAX_LINE = 200  # characters of a source line
+RELAY = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'ty-lsp-server')
+
+
+def load_relay():
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader('ty_lsp_server', RELAY)
+    spec = importlib.util.spec_from_loader('ty_lsp_server', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+lsp = load_relay()
+
+
+def log(text):
+    try:
+        if sys.stderr is not None:  # it is None when the client started this process without one
+            sys.stderr.write(text)
+    except OSError:  # nobody reads our stderr; the thread must go on
+        pass
+
+
+class ToolError(Exception):
+    """A tool call that has no answer; the message goes to the model."""
+
+
+class Cancelled(Exception):
+    """The client cancelled the call or closed stdin, so nobody waits for an answer."""
+
+
+class Ty:
+    """An LSP client of one relay process."""
+
+    def __init__(self, root):
+        self.root = root
+        self.server = None
+        self.cancelled = threading.Event()  # ends the call that runs
+        self.inbox = queue.Queue()  # the answers of ty, None at the end, and an empty message from cancel()
+        self.stale = []  # the folders that the relay does not compare with the disk
+        self.folders = set()  # the workspace folders of ty
+        self.problems = collections.deque(maxlen=3)  # the errors that ty wants to show to a person
+        self.missed = 0
+        self.next_id = 0
+        self.deadline = 0.0
+        self.opened = set()  # uris
+
+    def start(self):
+        self.inbox, self.outbox, self.errors = queue.Queue(), queue.Queue(), collections.deque(maxlen=5)
+        self.stale, self.folders, self.missed = [], set(), 0
+        self.problems.clear()
+        self.server = subprocess.Popen([sys.executable, RELAY], cwd=self.root, stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        threading.Thread(target=self.write_messages, args=(self.server.stdin, self.outbox), daemon=True).start()
+        self.readers = [threading.Thread(target=self.read_answers, args=(self.server, self.inbox, self.outbox),
+                                         daemon=True),
+                        threading.Thread(target=self.read_errors, args=(self.server, self.errors), daemon=True)]
+        for reader in self.readers:
+            reader.start()
+        result = self.request('initialize', {
+            'processId': os.getpid(), 'rootUri': lsp.to_uri(self.root), 'rootPath': self.root,
+            'workspaceFolders': [{'uri': lsp.to_uri(self.root), 'name': os.path.basename(self.root)}],
+            'capabilities': {
+                'general': {'positionEncodings': ['utf-32']},
+                'workspace': {'configuration': True, 'workspaceFolders': True},
+                'textDocument': {'definition': {'linkSupport': True}, 'diagnostic': {},
+                                 'documentSymbol': {'hierarchicalDocumentSymbolSupport': True},
+                                 'hover': {'contentFormat': ['markdown', 'plaintext']}}}})
+        # A column of this script is an index into a str. LSP lets a server answer with utf-16 columns instead.
+        encoding = ((result or {}).get('capabilities') or {}).get('positionEncoding') or 'utf-16'
+        if encoding != 'utf-32':
+            raise ToolError(f'this ty counts columns in {encoding}, and ty-lsp-mcp needs utf-32. Use a newer ty.')
+        self.send({'method': 'initialized', 'params': {}})
+
+    @staticmethod
+    def write_messages(pipe, outbox):
+        """Write until None. Only this thread waits when the relay does not read, so a call keeps its deadline."""
+        try:
+            with pipe:
+                while (msg := outbox.get()) is not None:
+                    pipe.write(lsp.frame({'jsonrpc': '2.0', **msg}))
+                    pipe.flush()
+        except BrokenPipeError:  # the relay stopped; read_answers reports it
+            pass
+
+    def read_answers(self, server, inbox, outbox):
+        while True:
+            raw, msg = lsp.read_frame(server.stdout)
+            if raw is None:
+                inbox.put(None)
+                return
+            if not isinstance(msg, dict):
+                continue
+            if 'method' not in msg:
+                inbox.put(msg)
+            elif 'id' in msg:
+                if msg['method'] == 'workspace/configuration':  # for each folder, also a later one
+                    self.folders.update(lsp.to_path(i['scopeUri']) for i in msg['params']['items'] if i.get('scopeUri'))
+                outbox.put({'id': msg['id'], **self.answer(msg)})
+            elif msg['method'] == 'window/showMessage' and msg['params'].get('type') == 1:
+                if msg['params']['message'] not in self.problems:
+                    self.problems.append(msg['params']['message'])
+            elif msg['method'] == 'telemetry/event' and lsp.NOT_COMPARED in (msg.get('params') or {}):
+                self.stale.append(msg['params'][lsp.NOT_COMPARED])
+
+    @staticmethod
+    def answer(msg):
+        """The answer to a request from ty. No request may change a file, so workspace/applyEdit gets an error."""
+        method = msg['method']
+        if method == 'workspace/configuration':
+            return {'result': [None] * len(msg['params']['items'])}
+        if method in ('client/registerCapability', 'client/unregisterCapability', 'window/workDoneProgress/create') \
+                or method.endswith('/refresh'):
+            return {'result': None}
+        return {'error': {'code': -32601, 'message': f'{method} is not supported'}}
+
+    @staticmethod
+    def read_errors(server, errors):
+        for line in server.stderr:
+            text = line.decode(errors='replace')
+            errors.append(text.rstrip())
+            log(text)
+
+    def send(self, msg):
+        self.outbox.put(msg)
+
+    def cancel(self):
+        """End the call that runs. Another thread calls this."""
+        self.cancelled.set()
+        self.inbox.put({})  # wait_for reads the event before it waits, so it sees one of the two
+
+    def request(self, method, params):
+        for _ in range(3):
+            self.next_id += 1
+            self.send({'id': self.next_id, 'method': method, 'params': params})
+            msg = self.wait_for(self.next_id, method)
+            error = msg.get('error')
+            if error is None:
+                return msg.get('result')
+            if error.get('code') not in (-32801, -32802):  # content modified, server cancelled
+                break
+        raise ToolError(f'ty refused {method}: {error.get("message")}')
+
+    def wait_for(self, wanted, method):
+        while True:
+            left = self.deadline - time.monotonic()
+            if self.cancelled.is_set() or left <= 0:
+                self.send({'method': '$/cancelRequest', 'params': {'id': wanted}})
+                if self.cancelled.is_set():
+                    raise Cancelled
+                self.missed += 1
+                if method == 'initialize':  # begin() stops it
+                    raise ToolError(f'ty did not start within {CALL_SECS} s and was stopped. The next call starts it '
+                                    'from the beginning.')
+                if self.missed == MAX_MISSED:
+                    self.stop(HURRY_SECS)
+                    raise ToolError(f'ty did not answer {MAX_MISSED} calls in a row and was stopped. The next call '
+                                    'starts it again.')
+                raise ToolError(f'ty did not answer {method} within {CALL_SECS} s. It can still be reading the '
+                                'project; call the tool again.')
+            try:
+                msg = self.inbox.get(timeout=left)
+            except queue.Empty:
+                continue
+            if msg is None:
+                code = self.stop()
+                raise ToolError('\n'.join([f'ty stopped (exit code {code}) during {method}. The next call starts it '
+                                           'again. Its last messages:', *(self.errors or ['(none)'])]))
+            if msg.get('id') == wanted:  # else a late answer to a request that timed out, or cancel()
+                self.missed = 0
+                return msg
+
+    def stop(self, secs=None):
+        """End the relay, if it runs. Return its exit code."""
+        if self.server is None:
+            return None
+        self.next_id += 1
+        self.send({'id': self.next_id, 'method': 'shutdown'})
+        self.send({'method': 'exit'})
+        self.outbox.put(None)
+        server, self.server, self.opened = self.server, None, set()
+        code = None
+        for force in (None, server.terminate, server.kill):
+            if force is not None:
+                force()
+            try:
+                code = server.wait(timeout=STOP_SECS if secs is None else secs)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+        for reader, pipe in zip(self.readers, (server.stdout, server.stderr), strict=True):
+            reader.join(timeout=1)
+            if not reader.is_alive():
+                pipe.close()
+        return code
+
+    def begin(self, received):
+        """Start ty, if it does not run, for a call that came at this time."""
+        self.deadline = received + CALL_SECS
+        if self.deadline <= time.monotonic():
+            raise ToolError(f'the calls before this one took more than {CALL_SECS} s. Call the tool again.')
+        if self.server is not None and self.server.poll() is not None:
+            self.stop()
+        if self.server is None:
+            try:
+                self.start()
+            except (ToolError, Cancelled):
+                self.stop(HURRY_SECS)
+                raise
+
+    def end(self):
+        """Close the documents of this call, so that ty does not keep them as open files."""
+        for uri in self.opened:
+            self.send({'method': 'textDocument/didClose', 'params': {'textDocument': {'uri': uri}}})
+        self.opened = set()
+
+    def open(self, path, text):
+        """Open the document and return its uri."""
+        uri = lsp.to_uri(path)
+        if uri not in self.opened:
+            self.opened.add(uri)
+            self.send({'method': 'textDocument/didOpen', 'params': {'textDocument': {
+                'uri': uri, 'languageId': 'python', 'version': 1, 'text': text}}})
+        return uri
+
+
+def count(number, noun):
+    return f'{number} {noun}' if number == 1 else f'{number} {noun}s'
+
+
+def split_lines(text):
+    """The lines as LSP counts them. str.splitlines also splits at a form feed, which Python files can have."""
+    return re.split(r'\r\n|\n|\r', text)
+
+
+def clip(text):
+    return text if len(text) <= MAX_LINE else f'{text[:MAX_LINE]} [cut]'
+
+
+def module_parts(path):
+    parts = os.path.splitext(path)[0].split(os.sep)
+    return parts[:-1] if parts[-1] == '__init__' else parts
+
+
+def ends_with(parts, tail):
+    return not tail or parts[-len(tail):] == tail
+
+
+def flatten(symbols, above=()):
+    """(names from the outermost symbol to this one, symbol) for each of the hierarchical symbols."""
+    for s in symbols or []:
+        names = [*above, s['name']]
+        yield names, s
+        yield from flatten(s.get('children'), names)
+
+
+class Tools:
+    def __init__(self, root):
+        self.root = os.path.realpath(root)
+        self.ty = Ty(self.root)
+        self.files = {}  # path -> (text, lines), for one call: a file can change before the next one
+
+    def call(self, name, arguments, received=None):
+        """The answer to a call that came at the time received (default: now)."""
+        self.notes = []
+        try:
+            self.ty.begin(time.monotonic() if received is None else received)
+            return '\n'.join([getattr(self, name)(**arguments), *self.notes, *self.warnings()])
+        except ToolError as e:
+            raise ToolError('\n'.join([str(e), *self.warnings()])) from e
+        finally:
+            self.ty.end()
+            self.files = {}
+
+    def warnings(self):
+        return [f'Note: {self.shown(folder)} is too large to compare with the disk, so this answer '
+                'can miss a change that was made after ty started.' for folder in self.ty.stale] + [
+            f'Note: ty reported an error since it started: {clip(text)}' for text in list(self.ty.problems)]
+
+    def folders(self):
+        """Says which folders ty has, when the root is not one of them."""
+        known = sorted(self.ty.folders)
+        if not known or self.root in known:
+            return []
+        return [f'Note: ty has only these folders of the workspace: {", ".join(map(self.shown, known))}. Files outside '
+                'them can be missing.']
+
+    def one_project(self, path):
+        """Names the other projects, for a request that ty answers from the project of path. A project can have the
+        files of a project below it too."""
+        known = sorted(self.ty.folders)
+        own = max((f for f in known if path.startswith(f + os.sep)), key=len, default=None)
+        if known == [own] == [self.root]:
+            return []
+        here = 'that of ' + self.shown(path) if own is None else self.shown(own)
+        others = [self.shown(f) for f in known if f != own]
+        return [f'Note: ty looks in one project only, here {here}. Others: {", ".join(others) or "not known"}. To look '
+                'in another one, find a use there with callers or a text search, and pass its file and line.']
+
+    # Paths and source lines
+
+    def python_file(self, file):
+        path = os.path.realpath(os.path.join(self.root, file))
+        if not path.endswith(lsp.WATCHED_SUFFIXES):
+            raise ToolError(f'{file} is not a Python file (.py, .pyi)')
+        if not os.path.isfile(path):
+            raise ToolError(f'{file} does not exist below {self.root}')
+        return path
+
+    def shown(self, path):
+        return os.path.relpath(path, self.root) if path.startswith(self.root + os.sep) else path
+
+    def read(self, path):
+        """(text, lines) of the file; the text is None when it cannot be read."""
+        if path not in self.files:
+            text = lsp.read_text(path)
+            self.files[path] = text, split_lines(text or '')
+        return self.files[path]
+
+    def open(self, path):
+        text, _ = self.read(path)
+        if text is None:
+            raise ToolError(f'{path} cannot be read')
+        return self.ty.open(path, text)
+
+    def line_at(self, path, line):
+        _, lines = self.read(path)
+        return clip(lines[line].strip()) if line < len(lines) else ''
+
+    def place(self, path, line, column, extra=''):
+        return f'{self.shown(path)}:{line + 1}:{column + 1}:{extra} {self.line_at(path, line)}'
+
+    # Finding the symbol
+
+    def locate(self, symbol, file=None, line=None, column=None):
+        """(uri, position) of the symbol's name."""
+        parts = symbol.split('.')
+        if not all(p.isidentifier() for p in parts):
+            raise ToolError(f'{symbol!r} is not a Python name such as load, Store.load or package.module.Store')
+        if column is not None and line is None:
+            raise ToolError('column needs line')
+        if line is not None:
+            if file is None:
+                raise ToolError('line needs file')
+            return self.locate_on_line(parts, self.python_file(file), line, column)
+        path = self.python_file(file) if file is not None else self.file_defining(parts)
+        uri, found = self.open(path), self.defined(path, parts)
+        if not found:
+            raise ToolError(f'{self.shown(path)} defines no {symbol}. For a use of the name, pass file and line.')
+        names, first = found[0]
+        rows = [s['selectionRange']['start']['line'] + 1 for _, s in found]
+        if any(other != names for other, _ in found):
+            listed = [f'{".".join(n)} (line {row})' for (n, _), row in zip(found, rows, strict=True)]
+            head = f'{symbol} is ambiguous in {self.shown(path)}. Pass file and line of one of these:'
+            raise ToolError('\n'.join([head, *listed]))
+        if len(found) > 1:
+            self.notes.append(f'Note: {self.shown(path)} defines {symbol} on lines {", ".join(map(str, rows))}; '
+                              f'this answer is for line {rows[0]}.')
+        return uri, first['selectionRange']['start']
+
+    def symbols(self, uri):
+        return flatten(self.ty.request('textDocument/documentSymbol', {'textDocument': {'uri': uri}}))
+
+    def defined(self, path, parts):
+        """[(names, symbol)] for the symbols of the file that the dotted name parts means."""
+        return [(names, s) for names, s in self.symbols(lsp.to_uri(path))
+                if names[-1] == parts[-1] and ends_with(module_parts(path) + names, parts)]
+
+    def locate_on_line(self, parts, path, line, column):
+        uri, last = self.open(path), parts[-1]
+        _, lines = self.read(path)
+        if not 1 <= line <= len(lines):
+            raise ToolError(f'{self.shown(path)} has {len(lines)} lines, not {line}')
+
+        def starts(name):
+            found = [m.end() - len(last) for m in re.finditer(rf'(?<!\w){re.escape(name)}(?!\w)', lines[line - 1])]
+            return [c for c in found if column is None or c <= column - 1 < c + len(last)]
+        written, uses = starts('.'.join(parts)), starts(last)
+        where = f'line {line} of {self.shown(path)}'
+        if not uses:
+            raise ToolError(f'{where} has no {last}{"" if column is None else f" at column {column}"}: '
+                            f'{clip(lines[line - 1].strip())}')
+        if len(uses) > 1 or not written:
+            uses = self.resolved(parts, uri, line, written, uses, where)
+        return uri, {'line': line - 1, 'character': uses[0]}
+
+    def resolved(self, parts, uri, line, written, uses, where):
+        """The columns that mean one symbol. Those of written, where the line has the name as parts has it, come
+        first. When ty resolves none of them, as in a comment, it is the symbol of the other uses that parts names."""
+        for columns in (written, sorted(set(uses) - set(written))):
+            targets = {}  # what ty resolves to -> the columns
+            for column in columns:
+                key = tuple(sorted(self.target(link) for link in self.links(
+                    {'textDocument': {'uri': uri}, 'position': {'line': line - 1, 'character': column}})))
+                if key:
+                    targets.setdefault(key, []).append(column)
+            if targets:
+                break
+        else:
+            raise ToolError(f'ty does not resolve {parts[-1]} on {where}')
+        names = {key: [self.name_at(*place) for place in key] for key in targets}
+        fitting = [key for key in targets
+                   if columns is written or any(ends_with(n, parts) for n, _ in names[key])]
+        if len(fitting) != 1:
+            head = (f'{where} has {".".join(parts)} for more than one symbol. Pass column:' if fitting else
+                    f'{parts[-1]} on {where} is not {".".join(parts)}. Pass the name as the line has it, and column:')
+            raise ToolError('\n'.join([head, *(f'column {", ".join(str(c + 1) for c in targets[key])}: '
+                                               f'{names[key][0][1]}' for key in fitting or targets)]))
+        found = targets[fitting[0]]
+        if len(columns) > 1:
+            self.notes.append(f'Note: {where} has {parts[-1]} {len(uses)} times; this answer is for column '
+                              f'{found[0] + 1}: {names[fitting[0]][0][1]}.')
+        return found
+
+    @staticmethod
+    def target(link):
+        """(uri, line, character, whether it is a module) of a location link. A module is an empty range at the start
+        of its file, where the name of a variable can also start."""
+        start, end = link['targetSelectionRange']['start'], link['targetSelectionRange']['end']
+        return link['targetUri'], start['line'], start['character'], start == end == {'line': 0, 'character': 0}
+
+    def name_at(self, uri, line, character, module):
+        """(module and symbol names, text for the model) of the definition that starts at the position."""
+        path, start = lsp.to_path(uri), {'line': line, 'character': character}
+        names = [] if module else next(
+            (names for names, s in self.symbols(uri) if s['selectionRange']['start'] == start), [])
+        return module_parts(path) + names, f'{".".join(names) or "defined"} in {self.shown(path)}:{line + 1}'
+
+    def links(self, target):
+        """The definitions of what is at the position, as the location links that start() asks for."""
+        return self.ty.request('textDocument/definition', target) or []
+
+    def file_defining(self, parts):
+        """The one file of the workspace that defines the symbol."""
+        name = parts[-1]
+        near = self.ty.request('workspace/symbol', {'query': name}) or []
+        found = {(lsp.to_path(s['location']['uri']), s['location']['range']['start']['line'],
+                  s['location']['range']['start']['character']) for s in near if s['name'] == name}
+        places = [(path, ln) for path, ln, _ in sorted(found)]  # ty gives a place once for each project that has it
+        if not places:
+            similar = sorted({s['name'] for s in near}, key=lambda n: (len(n), n))[:10]
+            raise ToolError('\n'.join([
+                f'ty knows no symbol {name} in the workspace. Pass file and line for a local name or a dependency.'
+                + (f' Similar names: {", ".join(similar)}' if similar else ''), *self.folders()]))
+        matches, verb = places, 'match'
+        for q in reversed(parts[:-1]):  # by file only: which name is in which needs the outline of the file
+            if not all(q in module_parts(path) for path, _ in matches):
+                holding = {lsp.to_path(s['location']['uri'])
+                           for s in self.ty.request('workspace/symbol', {'query': q}) or [] if s['name'] == q}
+                matches = [(path, ln) for path, ln in matches if path in holding or q in module_parts(path)]
+        files = sorted({path for path, _ in matches})
+        if len(files) > MAX_CHECKED:
+            verb = 'can match'
+        elif len(parts) > 1:
+            matches = [(path, s['selectionRange']['start']['line']) for path in files
+                       for _, s in self.defined(path, parts)]
+            files = sorted({path for path, _ in matches})
+        if len(files) == 1:
+            return files[0]
+        rows = [f'{self.shown(path)}:{ln + 1}' for path, ln in matches or places]
+        head = (f'{len(rows)} definitions {verb} {".".join(parts)}. Pass file, or a longer name such as Class.{name}:'
+                if matches else f'No {name} is defined in {".".join(parts[:-1])}. ty knows {len(rows)} elsewhere:')
+        raise ToolError('\n'.join([head, *rows[:MAX_LISTED], *(['...'] if len(rows) > MAX_LISTED else [])]))
+
+    def at(self, symbol, file, line, column):
+        uri, position = self.locate(symbol, file, line, column)
+        place = self.place(lsp.to_path(uri), position['line'], position['character'])
+        return {'textDocument': {'uri': uri}, 'position': position}, place
+
+    # The tools
+
+    def references(self, symbol, file=None, line=None, column=None, limit=100):
+        target, place = self.at(symbol, file, line, column)
+        found = self.ty.request('textDocument/references', {**target, 'context': {'includeDeclaration': True}})
+        if not found:
+            raise ToolError(f'ty resolves no symbol at {place}')
+        rows = sorted((lsp.to_path(r['uri']), r['range']['start']['line'], r['range']['start']['character'])
+                      for r in found)
+        files = len({r[0] for r in rows})
+        self.notes += self.one_project(lsp.to_path(target['textDocument']['uri']))
+        return self.listing(f'{symbol}: {count(len(rows), "place")} in {count(files, "file")}. {UNTYPED}', rows, limit)
+
+    def callers(self, symbol, file=None, line=None, column=None, limit=100):
+        target, place = self.at(symbol, file, line, column)
+        items = self.ty.request('textDocument/prepareCallHierarchy', target)
+        if not items:
+            raise ToolError(f'ty sees no function, method or class at {place}')
+        rows = set()
+        for item in items:
+            for call in self.ty.request('callHierarchy/incomingCalls', {'item': item}) or []:
+                caller, module = call['from'], call['from'].get('kind') == 2
+                for r in call['fromRanges']:
+                    rows.add((lsp.to_path(caller['uri']), r['start']['line'], r['start']['character'],
+                              ' in the module body:' if module else f' in {caller["name"]}:'))
+        self.notes += self.folders()
+        if not rows:
+            return f'ty finds no call of {symbol} ({place}). {UNTYPED}'
+        return self.listing(f'{symbol}: {count(len(rows), "call")}. {UNTYPED}', sorted(rows), limit)
+
+    def definition(self, symbol, file=None, line=None, column=None):
+        target, place = self.at(symbol, file, line, column)
+        found = self.links(target)
+        if not found:
+            raise ToolError(f'ty resolves no definition at {place}')
+        blocks = []
+        for link in found:
+            uri, whole = link['targetUri'], link['targetRange']
+            path, first, last = lsp.to_path(uri), whole['start']['line'], whole['end']['line']
+            lines = self.read(path)[1][first:min(last + 1, first + MAX_SOURCE_LINES)]
+            block = [f'{self.shown(path)}:{first + 1}-{last + 1}']
+            block += [f'{first + 1 + i}| {clip(text)}' for i, text in enumerate(lines)]
+            if last - first >= MAX_SOURCE_LINES:
+                block.append(f'... {last + 1 - first - MAX_SOURCE_LINES} more lines')
+            blocks.append('\n'.join(block))
+        return '\n\n'.join(blocks)
+
+    def hover(self, symbol, file=None, line=None, column=None):
+        target, place = self.at(symbol, file, line, column)
+        found = self.ty.request('textDocument/hover', target)
+        if not found:
+            raise ToolError(f'ty has no information at {place}')
+        contents = found['contents']
+        return f'{place}\n{contents["value"] if isinstance(contents, dict) else contents}'
+
+    def diagnostics(self, file):
+        path = self.python_file(file)
+        uri = self.open(path)
+        found = (self.ty.request('textDocument/diagnostic', {'textDocument': {'uri': uri}}) or {}).get('items') or []
+        severity = {1: 'error', 2: 'warning', 3: 'information'}
+        # The hints (4) are for an editor, which greys out an unused name or unreachable code.
+        items = [d for d in found if d.get('severity') != 4]
+        if not items:
+            return f'ty reports nothing for {self.shown(path)}'
+        return '\n'.join([f'{self.shown(path)}: {count(len(items), "diagnostic")}'] + [
+            f'{d["range"]["start"]["line"] + 1}:{d["range"]["start"]["character"] + 1}: '
+            f'{severity.get(d.get("severity"), "error")}[{d.get("code")}] {d["message"]}' for d in items])
+
+    def listing(self, head, rows, limit):
+        """rows: the arguments of place() for each result, sorted"""
+        more = [f'... {len(rows) - limit} more; pass a higher limit to see them'] if len(rows) > limit else []
+        return '\n'.join([head, *(self.place(*row) for row in rows[:limit]), *more])
+
+
+UNTYPED = 'Uses through a value without a known type can be missing.'
+SYMBOL = {
+    'symbol': {'type': 'string', 'description': 'A Python name. Qualify it when it is common: Store.load, '
+                                                'package.module.Store.'},
+    'file': {'type': 'string', 'description': 'The file that defines the symbol or, with line, uses it. Absolute, or '
+                                              'relative to the workspace root.'},
+    'line': {'type': 'integer', 'minimum': 1, 'description': 'A line of file that has the symbol (first line: 1).'},
+    'column': {'type': 'integer', 'minimum': 1, 'description': 'A column of line in the name, for a line that has the '
+                                                               'name for more than one symbol (first column: 1).'},
+}
+LIMIT = {'limit': {'type': 'integer', 'minimum': 1, 'description': 'The most results to list (default 100).'}}
+
+
+def tool(name, title, description, properties, required):
+    return {'name': name, 'title': title, 'description': description,
+            'inputSchema': {'type': 'object', 'properties': properties, 'required': required,
+                            'additionalProperties': False},
+            'annotations': {'title': title, 'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True,
+                            'openWorldHint': False}}
+
+
+TOOLS = [
+    tool('callers', 'Callers', 'List the calls of a Python function, method or class, each with the function that '
+         'makes the call. Resolved by type: a call of another method with the same name is not listed, and a call '
+         'through a value without a known type can be missing.',
+         {**SYMBOL, **LIMIT}, ['symbol']),
+    tool('definition', 'Definition', 'Show where a Python symbol is defined, with its source. To resolve a name at a '
+         'place of use, pass file and line.', SYMBOL, ['symbol']),
+    tool('diagnostics', 'Diagnostics', 'List the errors and warnings of the ty type checker for one Python file, as '
+         'the file is on disk now.',
+         {'file': {'type': 'string', 'description': 'Absolute, or relative to the workspace root.'}}, ['file']),
+    tool('hover', 'Type and documentation', 'Show the type or signature and the docstring of a Python symbol.', SYMBOL,
+         ['symbol']),
+    tool('references', 'References', 'List the places that name a Python symbol, such as imports and calls. Resolved '
+         'by type: another symbol with the same name is not listed, and a use through a value without a known type can '
+         'be missing. ty looks in one project; a note names the others.',
+         {**SYMBOL, **LIMIT}, ['symbol']),
+]
+SCHEMAS = {t['name']: t['inputSchema'] for t in TOOLS}
+CAPABILITIES = {'tools': {}}
+SERVER = {'name': 'ty-lsp', 'version': VERSION}
+INSTRUCTIONS = ('Python code navigation and type checks with ty. Each call first looks for changes on disk. A change '
+                'in an installed package (.venv, site-packages), below a name that starts with a dot, in a folder '
+                'that a note calls too large, or through a memory map can stay unseen. Lines and columns start at 1.')
+
+
+def check_arguments(schema, arguments):
+    """A message about the first argument that does not fit the schema, or None."""
+    if not isinstance(arguments, dict):
+        return 'arguments must be an object'
+    for name in schema['required']:
+        if name not in arguments:
+            return f'{name} is missing'
+    for name, value in arguments.items():
+        spec = schema['properties'].get(name)
+        if spec is None:
+            return f'there is no argument {name}'
+        if spec['type'] == 'string' and not isinstance(value, str):
+            return f'{name} must be a string'
+        if spec['type'] == 'integer' and (type(value) is not int or value < 1):
+            return f'{name} must be a whole number from 1'
+    return None
+
+
+class RpcError(Exception):
+    """A request that gets an error. The arguments are those of error_reply after the id."""
+
+
+def error_reply(request_id, code, message, data=None):
+    error = {'code': code, 'message': message, **({} if data is None else {'data': data})}
+    return {'jsonrpc': '2.0', 'id': request_id, 'error': error}
+
+
+class Server:
+    """The MCP side. The thread that calls serve() reads the messages; a second thread makes the tool calls."""
+
+    def __init__(self, tools, inp, out):
+        self.tools, self.inp, self.out = tools, inp, out
+        self.legacy = False  # after an initialize request
+        self.turn = threading.Condition()  # guards the attributes below, and out
+        self.calls = collections.deque()  # (request, time of its receipt)
+        self.running = None  # the call that the worker makes
+        self.received = None  # the time of its receipt
+        self.closed = False
+
+    def serve(self):
+        worker = threading.Thread(target=self.work, daemon=True)
+        worker.start()
+        try:
+            for line in self.inp:
+                if line.strip():
+                    self.receive(line)
+        finally:
+            with self.turn:
+                self.closed = True
+                self.tools.ty.cancel()
+                self.turn.notify()
+            worker.join()
+            self.tools.ty.stop()
+
+    def work(self):
+        while True:
+            with self.turn:
+                while not self.calls and not self.closed:
+                    self.turn.wait()
+                if self.closed:
+                    return
+                self.running, self.received = self.calls.popleft()
+                self.tools.ty.cancelled.clear()
+            reply = self.reply(self.running)
+            with self.turn:
+                self.running = None
+                if not self.tools.ty.cancelled.is_set():
+                    self.write(reply)
+
+    def write(self, reply):
+        with self.turn:
+            try:
+                self.out.write(json.dumps(reply).encode() + b'\n')
+                self.out.flush()
+            except BrokenPipeError:  # the client is gone; the end of stdin follows
+                pass
+
+    def receive(self, line):
+        try:
+            msg = json.loads(line)
+        except (ValueError, RecursionError):
+            return self.write(error_reply(None, -32700, 'not JSON'))
+        error = envelope_error(msg)
+        if error is not None:
+            self.write(error)
+        elif 'id' not in msg:
+            if msg['method'] == 'notifications/cancelled':
+                self.cancel(msg['params'].get('requestId'))
+        elif msg['method'] == 'tools/call':
+            with self.turn:
+                self.calls.append((msg, time.monotonic()))
+                self.turn.notify()
+        else:
+            self.write(self.reply(msg))
+
+    def cancel(self, request_id):
+        """End a call without an answer. A request that has its answer already, or never came, is ignored."""
+        if not is_id(request_id):
+            return
+        with self.turn:
+            if self.running is not None and self.running['id'] == request_id:
+                self.tools.ty.cancel()
+            else:
+                self.calls = collections.deque(c for c in self.calls if c[0]['id'] != request_id)
+
+    def reply(self, msg):
+        try:
+            return {'jsonrpc': '2.0', 'id': msg['id'], 'result': self.answer(msg['method'], msg['params'])}
+        except RpcError as e:
+            return error_reply(msg['id'], *e.args)
+        except Exception as e:  # an answer of ty that this script does not expect must not end the thread
+            log(traceback.format_exc())
+            return error_reply(msg['id'], -32603, f'ty-lsp-mcp failed on this request: {type(e).__name__}: {e}')
+
+    def answer(self, method, params):
+        """The result of a request."""
+        meta = params.get('_meta', {})
+        if not isinstance(meta, dict):
+            raise RpcError(-32602, '_meta must be an object')
+        modern = META + 'protocolVersion' in meta or META + 'clientCapabilities' in meta
+        if not modern and method != 'server/discover':
+            return self.legacy_answer(method, params)
+        version, capabilities = meta.get(META + 'protocolVersion'), meta.get(META + 'clientCapabilities')
+        if not isinstance(version, str):
+            raise RpcError(-32602, f'_meta needs {META}protocolVersion, a string')
+        if version != MODERN:
+            raise RpcError(-32022, 'Unsupported protocol version', {'supported': [MODERN], 'requested': version})
+        if not isinstance(capabilities, dict):
+            raise RpcError(-32602, f'_meta needs {META}clientCapabilities, an object')
+        cached = {'ttlMs': 3600000, 'cacheScope': 'public'}
+        if method == 'server/discover':
+            result = {'supportedVersions': [MODERN], 'capabilities': CAPABILITIES, 'instructions': INSTRUCTIONS,
+                      **cached}
+        elif method == 'tools/list':
+            result = {'tools': TOOLS, **cached}
+        else:
+            result = self.call(method, params)
+        return {'resultType': 'complete', '_meta': {META + 'serverInfo': SERVER}, **result}
+
+    def legacy_answer(self, method, params):
+        if method == 'ping':
+            return {}
+        if method == 'initialize':
+            self.legacy = True
+            asked = params.get('protocolVersion')
+            return {'protocolVersion': asked if asked in LEGACY else LEGACY[0], 'capabilities': CAPABILITIES,
+                    'serverInfo': SERVER, 'instructions': INSTRUCTIONS}
+        if not self.legacy:
+            raise RpcError(-32602, f'_meta has no {META}protocolVersion, and no initialize request came before')
+        if method == 'tools/list':
+            return {'tools': TOOLS}
+        return self.call(method, params)
+
+    def call(self, method, params):
+        if method != 'tools/call':
+            raise RpcError(-32601, f'{method} is not supported')
+        name, arguments = params.get('name'), params.get('arguments')
+        arguments = {} if arguments is None else arguments
+        if not isinstance(name, str) or name not in SCHEMAS:
+            raise RpcError(-32602, f'Unknown tool: {name}')
+        problem = check_arguments(SCHEMAS[name], arguments)
+        if problem is None:
+            try:
+                return {'content': [{'type': 'text', 'text': self.tools.call(name, arguments, self.received)}],
+                        'isError': False}
+            except ToolError as e:
+                problem = str(e)
+            except Cancelled:
+                problem = 'cancelled'  # work() does not send it
+        return {'content': [{'type': 'text', 'text': problem}], 'isError': True}
+
+
+def is_id(value):
+    return type(value) in (str, int)  # True is an int, and equals 1
+
+
+def envelope_error(msg):
+    """The answer to a message that is no JSON-RPC request or notification, or None. Params that are left out become
+    an empty object."""
+    if not isinstance(msg, dict) or not isinstance(msg.get('method'), str):
+        return error_reply(None, -32600, 'not a request')
+    if 'id' in msg and not is_id(msg['id']):
+        return error_reply(None, -32600, 'id must be a string or a whole number')
+    if msg.get('params') is None or 'id' not in msg and not isinstance(msg['params'], dict):
+        msg['params'] = {}  # a notification gets no answer, so its wrong params count as none
+    if not isinstance(msg['params'], dict):
+        return error_reply(msg['id'], -32602, 'params must be an object')
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Read-only MCP server for Python code navigation with ty.')
+    parser.add_argument('--root', default=os.environ.get('TY_LSP_ROOT') or os.getcwd(),
+                        help='workspace root (default: $TY_LSP_ROOT, else the working directory)')
+    root = parser.parse_args().root
+    if not os.path.isdir(root):
+        parser.error(f'{root} is not a directory')
+    Server(Tools(root), sys.stdin.buffer, sys.stdout.buffer).serve()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
