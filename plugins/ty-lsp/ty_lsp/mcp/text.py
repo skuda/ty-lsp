@@ -32,9 +32,7 @@ def ends_with(parts: list[str], tail: list[str]) -> bool:
 
 def flatten(symbols: list[Symbol] | None, above: Sequence[str] = ()) -> Iterator[tuple[list[str], Symbol]]:
     """(names from the outermost symbol to this one, symbol) for each of the hierarchical symbols."""
-    if symbols is None:
-        return
-    for s in symbols:
+    for s in symbols or []:
         names = [*above, s['name']]
         yield names, s
         yield from flatten(s.get('children'), names)

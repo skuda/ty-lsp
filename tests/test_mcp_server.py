@@ -9,7 +9,7 @@ from typing import override
 
 from mcp_support import MODERN_META, Client
 from support import PLUGIN, Tree
-from ty_lsp.mcp.server import SERVER, Server
+from ty_lsp.mcp.server import SERVER, Request, Server
 from ty_lsp.mcp.session import Cancelled
 from ty_lsp.mcp.tools import Tools
 
@@ -105,7 +105,7 @@ class TestProtocol(Tree):
 
     def test_a_cancellation_with_a_value_that_is_no_id_ends_no_call(self) -> None:
         server = Server(self.tools, io.BytesIO(), io.BytesIO())
-        server.running = {'id': 1, 'method': 'tools/call', 'params': {}}
+        server.running = Request(1, 'tools/call', {})
         server.calls.append((server.running, 0))
         for value in (True, 1.0, None, [1]):
             server.cancel(value)

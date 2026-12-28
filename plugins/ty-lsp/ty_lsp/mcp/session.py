@@ -5,14 +5,13 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
-from typing import IO, Literal, cast, overload
+from collections.abc import Iterable, Mapping, Sequence
+from typing import IO, cast
 
 from ty_lsp.frames import frame, read_frame
 from ty_lsp.mcp import lsp
-from ty_lsp.messages import Message
-from ty_lsp.relay import NOT_COMPARED
-from ty_lsp.uris import to_path, to_uri
+from ty_lsp.messages import NOT_COMPARED, Message, Object
+from ty_lsp.uris import to_path, to_uri, workspace_folder
 
 CALL_SECS = 50  # from the receipt of a tool call to its answer; Codex stops waiting after 60 s by default
 STOP_SECS = 5  # for the relay to end by itself, and again after a SIGTERM
@@ -71,21 +70,21 @@ class Ty:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        assert self.server.stdin is not None
-        threading.Thread(target=self.write_messages, args=(self.server.stdin, self.outbox), daemon=True).start()
-        self.readers = [
-            threading.Thread(target=self.read_answers, args=(self.server, self.inbox, self.outbox), daemon=True),
-            threading.Thread(target=self.read_errors, args=(self.server, self.errors), daemon=True),
-        ]
-        for reader in self.readers:
+        stdin, stdout, stderr = self.server.stdin, self.server.stdout, self.server.stderr
+        assert stdin is not None and stdout is not None and stderr is not None
+        threading.Thread(target=self.write_messages, args=(stdin, self.outbox), daemon=True).start()
+        answers = threading.Thread(target=self.read_answers, args=(stdout, self.inbox, self.outbox), daemon=True)
+        errors = threading.Thread(target=self.read_errors, args=(stderr, self.errors), daemon=True)
+        self.readers = [(answers, stdout), (errors, stderr)]
+        for reader, _ in self.readers:
             reader.start()
         result = self.request(
-            'initialize',
+            lsp.INITIALIZE,
             {
                 'processId': os.getpid(),
                 'rootUri': to_uri(self.root),
                 'rootPath': self.root,
-                'workspaceFolders': [{'uri': to_uri(self.root), 'name': os.path.basename(self.root)}],
+                'workspaceFolders': [workspace_folder(self.root)],
                 'capabilities': {
                     'general': {'positionEncodings': ['utf-32']},
                     'workspace': {'configuration': True, 'workspaceFolders': True},
@@ -116,20 +115,19 @@ class Ty:
         except BrokenPipeError:  # the relay stopped; read_answers reports it
             pass
 
-    def read_answers(self, server: subprocess.Popen[bytes], inbox: Inbox, outbox: Outbox) -> None:
-        assert server.stdout is not None
+    def read_answers(self, pipe: IO[bytes], inbox: Inbox, outbox: Outbox) -> None:
         while True:
-            raw, msg = read_frame(server.stdout)
+            raw, msg = read_frame(pipe)
             if raw is None:
                 inbox.put(None)
                 return
-            if not isinstance(msg, dict):
+            if msg is None:
                 continue
             if 'method' not in msg:
                 inbox.put(msg)
                 continue
-            method = cast(str, msg['method'])
-            params = cast(Message, msg.get('params') or {})
+            method = msg['method']
+            params = msg.get('params') or {}
             if 'id' in msg:
                 if method == 'workspace/configuration':  # for each folder, also a later one
                     items = cast(Sequence[Mapping[str, str]], params['items'])
@@ -143,7 +141,7 @@ class Ty:
                 self.stale.append(cast(str, params[NOT_COMPARED]))
 
     @staticmethod
-    def answer(method: str, params: Message) -> Message:
+    def answer(method: str, params: Object) -> Message:
         """The answer to a request from ty. No request may change a file, so workspace/applyEdit gets an error."""
         if method == 'workspace/configuration':
             return {'result': [None] * len(cast(Sequence[object], params['items']))}
@@ -156,9 +154,8 @@ class Ty:
         return {'error': {'code': -32601, 'message': f'{method} is not supported'}}
 
     @staticmethod
-    def read_errors(server: subprocess.Popen[bytes], errors: collections.deque[str]) -> None:
-        assert server.stderr is not None
-        for line in server.stderr:
+    def read_errors(pipe: Iterable[bytes], errors: collections.deque[str]) -> None:
+        for line in pipe:
             text = line.decode(errors='replace')
             errors.append(text.rstrip())
             log(text)
@@ -171,55 +168,14 @@ class Ty:
         self.cancelled.set()
         self.inbox.put({})  # wait_for reads the event before it waits, so it sees one of the two
 
-    @overload
-    def request(self, method: Literal['initialize'], params: Mapping[str, object]) -> lsp.InitializeResult | None: ...
-
-    @overload
-    def request(
-        self, method: Literal['textDocument/documentSymbol'], params: Mapping[str, object]
-    ) -> list[lsp.Symbol] | None: ...
-
-    @overload
-    def request(
-        self, method: Literal['textDocument/definition'], params: Mapping[str, object]
-    ) -> list[lsp.Link] | None: ...
-
-    @overload
-    def request(
-        self, method: Literal['workspace/symbol'], params: Mapping[str, object]
-    ) -> list[lsp.WorkspaceSymbol] | None: ...
-
-    @overload
-    def request(
-        self, method: Literal['textDocument/references'], params: Mapping[str, object]
-    ) -> list[lsp.Location] | None: ...
-
-    @overload
-    def request(
-        self, method: Literal['textDocument/prepareCallHierarchy'], params: Mapping[str, object]
-    ) -> list[Message] | None: ...
-
-    @overload
-    def request(
-        self, method: Literal['callHierarchy/incomingCalls'], params: Mapping[str, object]
-    ) -> list[lsp.IncomingCall] | None: ...
-
-    @overload
-    def request(self, method: Literal['textDocument/hover'], params: Mapping[str, object]) -> lsp.Hover | None: ...
-
-    @overload
-    def request(
-        self, method: Literal['textDocument/diagnostic'], params: Mapping[str, object]
-    ) -> lsp.Diagnostics | None: ...
-
-    def request(self, method: str, params: Mapping[str, object]) -> object:
+    def request[Result](self, method: lsp.Method[Result], params: Mapping[str, object]) -> Result | None:
         for _ in range(3):
             self.next_id += 1
             self.send({'id': self.next_id, 'method': method, 'params': params})
             msg = self.wait_for(self.next_id, method)
-            error = cast(Message | None, msg.get('error'))
+            error = msg.get('error')
             if error is None:
-                return msg.get('result')
+                return cast(Result | None, msg.get('result'))
             if error.get('code') not in (-32801, -32802):  # content modified, server cancelled
                 break
         raise ToolError(f'ty refused {method}: {error.get("message")}')
@@ -232,7 +188,7 @@ class Ty:
                 if self.cancelled.is_set():
                     raise Cancelled
                 self.missed += 1
-                if method == 'initialize':  # begin() stops it
+                if method == lsp.INITIALIZE:  # begin() stops it
                     raise ToolError(
                         f'ty did not start within {CALL_SECS} s and was stopped. The next call starts it '
                         'from the beginning.'
@@ -283,8 +239,7 @@ class Ty:
                 break
             except subprocess.TimeoutExpired:
                 pass
-        assert server.stdout is not None and server.stderr is not None
-        for reader, pipe in zip(self.readers, (server.stdout, server.stderr), strict=True):
+        for reader, pipe in self.readers:
             reader.join(timeout=1)
             if not reader.is_alive():
                 pipe.close()

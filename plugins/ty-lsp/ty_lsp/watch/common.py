@@ -4,7 +4,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 
-from ty_lsp.scan import fingerprint, look
+from ty_lsp.files import fingerprint, look
 
 LOCAL_FILESYSTEMS = (
     {b'apfs', b'hfs'} if sys.platform == 'darwin' else {b'ext2', b'ext3', b'ext4', b'btrfs', b'xfs', b'tmpfs'}
@@ -92,7 +92,8 @@ class Watch:
         return st
 
     def event(self) -> bool:
-        return False
+        """Whether an event calls for a scan. Without an event source, scan again."""
+        return True
 
     def changed(self) -> bool:
         return (

@@ -11,8 +11,8 @@ from contextlib import AbstractContextManager
 from typing import override
 
 from support import TY_TABLE, ChangedFiles, max_watched, write
+from ty_lsp.files import fingerprint
 from ty_lsp.relay import Relay
-from ty_lsp.scan import fingerprint
 from ty_lsp.uris import to_uri
 from ty_lsp.watch import common
 from ty_lsp.watch.common import local_filesystems

@@ -5,11 +5,12 @@ import subprocess
 import sys
 import unittest
 import unittest.mock
+from collections.abc import Callable
 from typing import Never
 
 from support import FAKE_TY, SCRIPT, Tree
 from ty_lsp.frames import frame
-from ty_lsp.memory import Run, cap_memory, memory_bytes, open_pidfd, scope_call
+from ty_lsp.memory import cap_memory, memory_bytes, open_pidfd, scope_call
 from ty_lsp.uris import to_uri
 
 
@@ -84,15 +85,21 @@ class TestMemoryLimit(Tree):
             timeout=30,
         )
 
-    def cap(self, env: dict[str, str], run: Run, pid: int | None = None, wait_secs: float = 5.0) -> str:
+    def cap(
+        self,
+        env: dict[str, str],
+        run: Callable[..., subprocess.CompletedProcess[bytes]],
+        pid: int | None = None,
+        wait_secs: float = 5.0,
+    ) -> str:
         """Run cap_memory in this process with a pidfd of pid (default: this process); check that it
         closed the pidfd; return what it wrote to stderr."""
         pid = os.getpid() if pid is None else pid
         pidfd = open_pidfd(pid)
         assert pidfd is not None
         err = io.StringIO()
-        with unittest.mock.patch.object(sys, 'stderr', err):
-            cap_memory(pid, pidfd, env, run=run, wait_secs=wait_secs)
+        with unittest.mock.patch.object(sys, 'stderr', err), unittest.mock.patch('ty_lsp.memory.subprocess.run', run):
+            cap_memory(pid, pidfd, env, wait_secs=wait_secs)
         with self.assertRaises(OSError):
             os.fstat(pidfd)
         return err.getvalue()
@@ -196,8 +203,11 @@ class TestMemoryLimit(Tree):
         def no_run(*_a: object, **_k: object) -> Never:
             raise AssertionError('busctl was called')
 
-        with unittest.mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as err:
-            cap_memory(1234, None, {}, run=no_run)
+        with (
+            unittest.mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as err,
+            unittest.mock.patch('ty_lsp.memory.subprocess.run', no_run),
+        ):
+            cap_memory(1234, None, {})
         self.assertIn('ty runs without a memory limit; no pidfd for pid 1234', err.getvalue())
         with unittest.mock.patch.object(os, 'pidfd_open', side_effect=OSError(38, 'Function not implemented')):
             self.assertIsNone(open_pidfd(os.getpid()))

@@ -162,8 +162,8 @@ class TestFSEvents(ChangedFiles):
 
     def test_an_event_during_a_comparison_starts_the_next_one(self) -> None:
         def disk_state(
-            folder: str, watch: Watch, real: Callable[[str, Watch], Snapshot | tuple[None, None]] = relay.disk_state
-        ) -> Snapshot | tuple[None, None]:
+            folder: str, watch: Watch, real: Callable[[str, Watch], Snapshot | None] = relay.disk_state
+        ) -> Snapshot | None:
             result = real(folder, watch)
             write(self.p('pkg', 'late.py'))
             self.event('pkg', 'late.py')

@@ -7,9 +7,10 @@ import unittest.mock
 from typing import override
 
 from support import TY_TABLE, ChangedFiles, max_watched, write
+from ty_lsp.files import compared
 from ty_lsp.frames import read_frame
 from ty_lsp.relay import Relay
-from ty_lsp.scan import State, compared, config_state
+from ty_lsp.scan import State, config_state
 from ty_lsp.uris import to_uri
 from ty_lsp.watch import common
 
@@ -60,9 +61,9 @@ class TestChangedFiles(ChangedFiles):
     def test_write_between_scan_and_read_reaches_ty_and_is_reported_next(self) -> None:
         scan = self.relay.scan
 
-        def scan_then_write(folders: list[str] | None = None) -> tuple[State, dict[str, bool]]:
+        def scan_then_write() -> tuple[State, dict[str, bool]]:
             self.relay.scan = scan
-            result = scan(folders)
+            result = scan()
             write(self.p('pkg', 'open.py'), 'c = 3\n')
             return result
 

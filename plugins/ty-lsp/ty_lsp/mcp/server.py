@@ -34,13 +34,13 @@ import threading
 import time
 import traceback
 from collections.abc import Mapping
-from typing import IO, TypedDict, TypeGuard, cast
+from typing import IO, NamedTuple, TypeGuard, cast
 
 from ty_lsp import __version__
 from ty_lsp.mcp.schema import INSTRUCTIONS, SCHEMAS, TOOLS, check_arguments
 from ty_lsp.mcp.session import Cancelled, ToolError, log
 from ty_lsp.mcp.tools import Tools
-from ty_lsp.messages import Json, Message, RequestId
+from ty_lsp.messages import Json, Object, RequestId
 
 MODERN = '2026-07-28'
 LEGACY = ('2025-11-25', '2025-06-18', '2024-11-05')
@@ -49,10 +49,10 @@ CAPABILITIES = {'tools': {}}
 SERVER = {'name': 'ty-lsp', 'version': __version__}
 
 
-class Request(TypedDict):
-    id: str | int
+class Request(NamedTuple):
+    id: RequestId
     method: str
-    params: Message
+    params: Object
 
 
 type Reply = dict[str, object]
@@ -123,17 +123,17 @@ class Server:
         except (ValueError, RecursionError):
             self.write(error_reply(None, -32700, 'not JSON'))
             return
-        error = envelope_error(data)
-        if error is not None:
-            self.write(error)
-        elif isinstance(data, dict) and 'id' not in data:
-            if data['method'] == 'notifications/cancelled':
-                self.cancel(cast(Message, data['params']).get('requestId'))
+        request = checked_request(data)
+        if not isinstance(request, Request):
+            self.write(request)
+        elif request.id is None:
+            if request.method == 'notifications/cancelled':
+                self.cancel(request.params.get('requestId'))
         else:
-            self.dispatch(cast(Request, data))
+            self.dispatch(request)
 
     def dispatch(self, msg: Request) -> None:
-        if msg['method'] == 'tools/call':
+        if msg.method == 'tools/call':
             with self.turn:
                 self.calls.append((msg, time.monotonic()))
                 self.turn.notify()
@@ -145,21 +145,21 @@ class Server:
         if not is_id(request_id):
             return
         with self.turn:
-            if self.running is not None and self.running['id'] == request_id:
+            if self.running is not None and self.running.id == request_id:
                 self.tools.ty.cancel()
             else:
-                self.calls = collections.deque(c for c in self.calls if c[0]['id'] != request_id)
+                self.calls = collections.deque(c for c in self.calls if c[0].id != request_id)
 
     def reply(self, msg: Request) -> Reply:
         try:
-            return {'jsonrpc': '2.0', 'id': msg['id'], 'result': self.answer(msg['method'], msg['params'])}
+            return {'jsonrpc': '2.0', 'id': msg.id, 'result': self.answer(msg.method, msg.params)}
         except RpcError as e:
-            return error_reply(msg['id'], *e.args)
+            return error_reply(msg.id, *e.args)
         except Exception as e:  # an answer of ty that the MCP server does not expect must not end the thread
             log(traceback.format_exc())
-            return error_reply(msg['id'], -32603, f'ty-lsp-mcp failed on this request: {type(e).__name__}: {e}')
+            return error_reply(msg.id, -32603, f'ty-lsp-mcp failed on this request: {type(e).__name__}: {e}')
 
-    def answer(self, method: str, params: Message) -> Reply:
+    def answer(self, method: str, params: Object) -> Reply:
         """The result of a request."""
         meta = params.get('_meta', {})
         if not isinstance(meta, dict):
@@ -188,7 +188,7 @@ class Server:
             result = self.call(method, params)
         return {'resultType': 'complete', '_meta': {META + 'serverInfo': SERVER}, **result}
 
-    def legacy_answer(self, method: str, params: Message) -> Reply:
+    def legacy_answer(self, method: str, params: Object) -> Reply:
         if method == 'ping':
             return {}
         if method == 'initialize':
@@ -206,7 +206,7 @@ class Server:
             return {'tools': TOOLS}
         return self.call(method, params)
 
-    def call(self, method: str, params: Message) -> Reply:
+    def call(self, method: str, params: Object) -> Reply:
         if method != 'tools/call':
             raise RpcError(-32601, f'{method} is not supported')
         name, arguments = params.get('name'), params.get('arguments')
@@ -216,38 +216,38 @@ class Server:
         problem = check_arguments(SCHEMAS[name], arguments)
         if problem is None:
             try:
-                return {
-                    'content': [
-                        {
-                            'type': 'text',
-                            'text': self.tools.call(name, cast(Mapping[str, str | int], arguments), self.received),
-                        }
-                    ],
-                    'isError': False,
-                }
+                text = self.tools.call(name, cast(Mapping[str, str | int], arguments), self.received)
+                return tool_result(text, is_error=False)
             except ToolError as e:
                 problem = str(e)
             except Cancelled:
                 problem = 'cancelled'  # work() does not send it
-        return {'content': [{'type': 'text', 'text': problem}], 'isError': True}
+        return tool_result(problem, is_error=True)
+
+
+def tool_result(text: str, *, is_error: bool) -> Reply:
+    return {'content': [{'type': 'text', 'text': text}], 'isError': is_error}
 
 
 def is_id(value: object) -> TypeGuard[str | int]:
     return type(value) in (str, int)  # True is an int, and equals 1
 
 
-def envelope_error(msg: Json) -> Reply | None:
-    """The answer to a message that is no JSON-RPC request or notification, or None. Params that are left out become
-    an empty object."""
-    if not isinstance(msg, dict) or not isinstance(msg.get('method'), str):
+def checked_request(msg: Json) -> Request | Reply:
+    """A request or notification (no id), or the error reply."""
+    if not isinstance(msg, dict) or not isinstance(method := msg.get('method'), str):
         return error_reply(None, -32600, 'not a request')
-    if 'id' in msg and not is_id(msg['id']):
-        return error_reply(None, -32600, 'id must be a string or a whole number')
-    if msg.get('params') is None or ('id' not in msg and not isinstance(msg['params'], dict)):
-        msg['params'] = {}  # a notification gets no answer, so its wrong params count as none
-    if not isinstance(msg['params'], dict):
-        return error_reply(cast(RequestId, msg['id']), -32602, 'params must be an object')
-    return None
+    request_id = None
+    if 'id' in msg:
+        request_id = msg['id']
+        if not is_id(request_id):
+            return error_reply(None, -32600, 'id must be a string or a whole number')
+    params = msg.get('params')
+    if not isinstance(params, dict):
+        if params is not None and request_id is not None:
+            return error_reply(request_id, -32602, 'params must be an object')
+        params = {}  # a notification gets no answer, so its wrong params count as none
+    return Request(request_id, method, params)
 
 
 def main() -> int:

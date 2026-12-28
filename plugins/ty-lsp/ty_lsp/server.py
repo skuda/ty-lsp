@@ -16,7 +16,7 @@ from typing import IO, cast
 from ty_lsp.executable import find_ty
 from ty_lsp.frames import decoded, frame, read_frame, read_raw
 from ty_lsp.memory import cap_memory, open_pidfd
-from ty_lsp.messages import Message, RequestId
+from ty_lsp.messages import RequestId
 from ty_lsp.relay import Relay, rewrite_initialize, whole_text_sync
 
 
@@ -45,16 +45,17 @@ def copy_out(server: subprocess.Popen[bytes], dst: IO[bytes], relay: Relay, init
     while it waits on stdin."""
     assert server.stdout is not None
     while True:
-        header, body = read_raw(server.stdout)
-        if header is None or body is None:
+        parts = read_raw(server.stdout)
+        if parts is None:
             break
+        header, body = parts
         raw = header + body
         # Decode only the frames that can matter: an answer can hold tens of thousands of symbols.
         msg = decoded(body) if init_id is not None or b'workspace/configuration' in body else None
-        if isinstance(msg, dict):
+        if msg is not None:
             if msg.get('method') == 'workspace/configuration':
-                params = cast(Message, msg.get('params') or {})
-                relay.asked[cast(RequestId, msg.get('id'))] = len(cast(list[object], params.get('items') or []))
+                params = msg.get('params') or {}
+                relay.asked[msg.get('id')] = len(cast(list[object], params.get('items') or []))
             elif 'method' not in msg and init_id is not None and msg.get('id') == init_id:
                 raw, init_id = frame(whole_text_sync(msg)), None
         dst.write(raw)  # one call per frame: the relay's main thread can write a notification
@@ -74,17 +75,17 @@ def copy_out(server: subprocess.Popen[bytes], dst: IO[bytes], relay: Relay, init
 
 
 def main() -> int:
-    # Two threads write to stdout. With PYTHONUNBUFFERED, sys.stdout.buffer has no lock that keeps a frame whole.
     stdin = sys.stdin.buffer
+    # Two threads write to stdout. With PYTHONUNBUFFERED, sys.stdout.buffer has no lock that keeps a frame whole.
     stdout = open(sys.stdout.fileno(), 'wb', closefd=False)  # noqa: SIM115 - it lives as long as the process
     cwd = os.getcwd()
     raw, msg = read_frame(stdin)
     if raw is None:
         return 0
     folders, init_id = [cwd], None
-    if isinstance(msg, dict) and msg.get('method') == 'initialize':
+    if msg is not None and msg.get('method') == 'initialize':
         msg, folders = rewrite_initialize(msg, cwd)
-        raw, init_id = frame(msg), cast(RequestId, msg.get('id'))
+        raw, init_id = frame(msg), msg.get('id')
     ty = find_ty(folders, cwd, os.environ)
     if ty is None:
         sys.stderr.write(

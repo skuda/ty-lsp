@@ -213,7 +213,7 @@ class TestWithAFakeTy(Tree):
     def test_the_relay_is_read_also_when_nobody_reads_our_stderr(self) -> None:
         errors, closed = deque[str](), unittest.mock.Mock(**{'write.side_effect': BrokenPipeError})
         with unittest.mock.patch.object(sys, 'stderr', closed):
-            Ty.read_errors(unittest.mock.Mock(stderr=[b'one\n', b'two\n']), errors)
+            Ty.read_errors([b'one\n', b'two\n'], errors)
         self.assertEqual(list(errors), ['one', 'two'])
 
     def test_a_ty_with_other_columns_is_refused(self) -> None:

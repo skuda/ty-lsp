@@ -144,13 +144,13 @@ class TestWholeTextSync(unittest.TestCase):
             {'jsonrpc': '2.0', 'id': 0, 'error': {'code': 1}},
         ]
         for msg in messages:
-            self.assertEqual(whole_text_sync(dict(msg)), msg)
+            self.assertEqual(whole_text_sync(msg.copy()), msg)
 
 
 class TestConfigurationAnswer(Tree):
     """Item 6: ty panics when the list has another length than its request."""
 
-    def fit(self, answer: Json, count: int = 2) -> tuple[Message | None, dict[RequestId, int]]:
+    def fit(self, answer: Message | None, count: int = 2) -> tuple[Message | None, dict[RequestId, int]]:
         asked: dict[RequestId, int] = {'c1': count}
         return fit_configuration(answer, asked), asked
 

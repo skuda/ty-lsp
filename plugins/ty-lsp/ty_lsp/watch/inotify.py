@@ -5,7 +5,7 @@ import struct
 import weakref
 from typing import override
 
-from ty_lsp.scan import scanned
+from ty_lsp.files import scanned
 from ty_lsp.watch.common import Watch, local_filesystems
 from ty_lsp.watch.mounts import linux_mounts
 

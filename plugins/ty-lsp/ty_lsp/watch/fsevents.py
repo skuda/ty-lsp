@@ -7,7 +7,7 @@ import weakref
 from collections.abc import Callable, Iterable
 from typing import ClassVar, override
 
-from ty_lsp.scan import compared, look, scanned
+from ty_lsp.files import compared, look, scanned
 from ty_lsp.watch.common import RESCAN_SECS, Watch, local_filesystems, true_path
 from ty_lsp.watch.mounts import mac_mounts
 

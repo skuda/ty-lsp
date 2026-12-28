@@ -2,19 +2,7 @@
 
 from typing import NotRequired, TypedDict
 
-
-class Position(TypedDict):
-    line: int
-    character: int
-
-
-class Range(TypedDict):
-    start: Position
-    end: Position
-
-
-class Document(TypedDict):
-    uri: str
+from ty_lsp.messages import Document, Position, Range
 
 
 class Target(TypedDict):
@@ -44,13 +32,13 @@ class WorkspaceSymbol(TypedDict):
     location: Location
 
 
-class Caller(TypedDict):
+class CallHierarchyItem(TypedDict):
     uri: str
-    kind: int
+    kind: NotRequired[int]
     name: str
 
 
-IncomingCall = TypedDict('IncomingCall', {'from': Caller, 'fromRanges': list[Range]})
+IncomingCall = TypedDict('IncomingCall', {'from': CallHierarchyItem, 'fromRanges': list[Range]})
 
 
 class Hover(TypedDict):
@@ -65,8 +53,23 @@ class Diagnostic(TypedDict):
 
 
 class Diagnostics(TypedDict):
-    items: list[Diagnostic]
+    items: NotRequired[list[Diagnostic]]
 
 
 class InitializeResult(TypedDict):
-    capabilities: dict[str, object]
+    capabilities: NotRequired[dict[str, object]]
+
+
+class Method[Result](str):
+    """The result type is what ty sends for the capabilities in Ty.start; LSP allows other forms."""
+
+
+INITIALIZE = Method[InitializeResult]('initialize')
+DOCUMENT_SYMBOL = Method[list[Symbol]]('textDocument/documentSymbol')
+DEFINITION = Method[list[Link]]('textDocument/definition')
+WORKSPACE_SYMBOL = Method[list[WorkspaceSymbol]]('workspace/symbol')
+REFERENCES = Method[list[Location]]('textDocument/references')
+PREPARE_CALL_HIERARCHY = Method[list[CallHierarchyItem]]('textDocument/prepareCallHierarchy')
+INCOMING_CALLS = Method[list[IncomingCall]]('callHierarchy/incomingCalls')
+HOVER = Method[Hover]('textDocument/hover')
+DIAGNOSTIC = Method[Diagnostics]('textDocument/diagnostic')
