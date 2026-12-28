@@ -308,12 +308,11 @@ From the repository root, use [uv](https://docs.astral.sh/uv/) to run the tests 
 versions in `uv.lock`:
 
 ```sh
-uv sync --locked
 uv run --locked python -m unittest discover -s tests -v
 uv run --locked ruff check
 uv run --locked ruff format --check
-uv run --locked ty check --python-platform linux plugins/ty-lsp/ty_lsp plugins/ty-lsp/bin/ty-lsp-* tests
-uv run --locked ty check --python-platform darwin plugins/ty-lsp/ty_lsp plugins/ty-lsp/bin/ty-lsp-* tests
+uv run --locked ty check --python-platform linux
+uv run --locked ty check --python-platform darwin
 ```
 
 Without uv, run `python3 -m unittest discover -s tests -v`. The MCP tests that need a real ty look for
