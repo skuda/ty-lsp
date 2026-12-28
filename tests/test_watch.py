@@ -10,7 +10,7 @@ import unittest.mock
 from contextlib import AbstractContextManager
 from typing import override
 
-from support import TY_TABLE, ChangedFiles, max_watched, write
+from support import TY_TABLE, ChangedFiles, did_open, max_watched, write
 from ty_lsp.files import fingerprint
 from ty_lsp.relay import Relay
 from ty_lsp.uris import to_uri
@@ -156,7 +156,7 @@ class TestWatch(ChangedFiles):
         self.bodies(self.did_close(self.p('pkg', 'open.py')))
         self.assertEqual(self.scans([('pkg/open.py', 3)]), 1)
         self.assertEqual(self.scans([]), 0)
-        self.bodies(self.did_open(self.p('pkg', 'edit.py')))
+        self.bodies(did_open(self.p('pkg', 'edit.py')))
         self.bodies(self.did_close(self.p('pkg', 'edit.py')))
         self.assertEqual(self.scans([]), 0)
 
@@ -242,7 +242,7 @@ class TestWatch(ChangedFiles):
         broken = unittest.mock.MagicMock()
         broken.__iter__.side_effect = OSError(errno.EIO, 'Input/output error')
         no_descriptor = OSError(errno.ENFILE, 'Too many open files in system')
-        self.bodies(self.did_open(self.p('pkg', 'gone.py')))
+        self.bodies(did_open(self.p('pkg', 'gone.py')))
         for name, result in (('open.py', no_descriptor), ('gone.py', broken)):
             with self.subTest(name):
                 os.unlink(self.p('pkg', name))

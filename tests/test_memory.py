@@ -8,10 +8,8 @@ import unittest.mock
 from collections.abc import Callable
 from typing import Never
 
-from support import FAKE_TY, SCRIPT, Tree
-from ty_lsp.frames import frame
+from support import FAKE_TY, Tree, initialize
 from ty_lsp.memory import cap_memory, memory_bytes, open_pidfd, scope_call
-from ty_lsp.uris import to_uri
 
 
 def user_bus_works() -> bool:
@@ -51,22 +49,19 @@ def pidfd_works() -> bool:
         return False
 
 
+def no_run(*_a: object, **_k: object) -> Never:
+    raise AssertionError('busctl was called')
+
+
+needs_user_bus = unittest.skipUnless(user_bus_works(), 'busctl gets no answer from the systemd user manager here')
+
+
 @unittest.skipUnless(pidfd_works(), 'no pidfd_open here')
 class TestMemoryLimit(Tree):
     def relay(self, record: bool = False, **env_changes: str | None) -> subprocess.CompletedProcess[bytes]:
         """Run the relay over initialize, shutdown and exit with FAKE_TY as ty; return the run. With
         record, the fake writes its cgroup and that cgroup's memory.max to memory.max at shutdown."""
         fake = self.fake_ty(FAKE_TY)
-        frames = [
-            {
-                'jsonrpc': '2.0',
-                'id': 0,
-                'method': 'initialize',
-                'params': {'rootUri': to_uri(self.root), 'rootPath': self.root, 'capabilities': {}},
-            },
-            {'jsonrpc': '2.0', 'id': 1, 'method': 'shutdown'},
-            {'jsonrpc': '2.0', 'method': 'exit'},
-        ]
         env = dict(os.environ, TY_LSP_BIN=fake, FAKE_LOG=self.p('fake.log'))
         if record:
             env['FAKE_MEMORY_MAX'] = self.p('memory.max')
@@ -75,14 +70,11 @@ class TestMemoryLimit(Tree):
                 env.pop(k, None)
             else:
                 env[k] = v
-        return subprocess.run(
-            [sys.executable, SCRIPT],
-            check=False,
-            input=b''.join(frame(m) for m in frames),
-            capture_output=True,
+        return self.run_relay(
+            initialize(self.root),
+            {'jsonrpc': '2.0', 'id': 1, 'method': 'shutdown'},
+            {'jsonrpc': '2.0', 'method': 'exit'},
             env=env,
-            cwd=self.root,
-            timeout=30,
         )
 
     def cap(
@@ -114,11 +106,11 @@ class TestMemoryLimit(Tree):
         self.assertRegex(group, r'/ty-lsp-[0-9]+\.scope$')
         self.assertEqual(limit, str(3 << 30))
 
-    @unittest.skipUnless(user_bus_works(), 'busctl gets no answer from the systemd user manager here')
+    @needs_user_bus
     def test_ty_is_moved_into_a_scope_with_the_limit(self) -> None:
         self.assert_limited()
 
-    @unittest.skipUnless(user_bus_works(), 'busctl gets no answer from the systemd user manager here')
+    @needs_user_bus
     def test_a_client_that_leaves_out_the_runtime_directory_gets_the_limit(self) -> None:
         self.assert_limited(XDG_RUNTIME_DIR=None, DBUS_SESSION_BUS_ADDRESS=None)
 
@@ -168,7 +160,7 @@ class TestMemoryLimit(Tree):
         self.assertEqual(calls[0][calls[0].index('MemoryMax') + 2], str(4 << 30))
         self.assertIn('is not a size', self.cap({'TY_LSP_MEMORY_MAX': str(page - 1)}, accepted))
 
-    @unittest.skipUnless(user_bus_works(), 'busctl gets no answer from the systemd user manager here')
+    @needs_user_bus
     def test_a_ty_that_exited_before_the_move_moves_nothing(self) -> None:
         gone = subprocess.Popen(['true'])
         pidfd = open_pidfd(gone.pid)
@@ -189,9 +181,6 @@ class TestMemoryLimit(Tree):
         self.assertEqual(units.stdout.strip(), '')
 
     def test_off_or_a_value_that_is_not_a_size_moves_nothing(self) -> None:
-        def no_run(*_a: object, **_k: object) -> Never:
-            raise AssertionError('busctl was called')
-
         self.assertEqual(self.cap({'TY_LSP_MEMORY_MAX': 'off'}, no_run), '')
         for value in ('lots', '4 G', '0', '-1G', '1.5G'):
             with self.subTest(value):
@@ -200,9 +189,6 @@ class TestMemoryLimit(Tree):
                 )
 
     def test_without_a_pidfd_nothing_is_moved_and_the_relay_says_why(self) -> None:
-        def no_run(*_a: object, **_k: object) -> Never:
-            raise AssertionError('busctl was called')
-
         with (
             unittest.mock.patch.object(sys, 'stderr', new_callable=io.StringIO) as err,
             unittest.mock.patch('ty_lsp.memory.subprocess.run', no_run),

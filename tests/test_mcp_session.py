@@ -66,8 +66,7 @@ class TestWithAFakeTy(Tree):
             FAKE_LOG=self.p('log'),
             TY_LSP_MEMORY_MAX='off',
         )
-        env.start()
-        self.addCleanup(env.stop)
+        self.enterContext(env)
         tools = Tools(self.root)
         self.addCleanup(tools.ty.stop)
         return tools

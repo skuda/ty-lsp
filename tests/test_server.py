@@ -14,7 +14,7 @@ import unittest
 import unittest.mock
 from typing import TextIO, cast
 
-from support import BIN, FAKE_IO, FAKE_TY, SCRIPT, TY_TABLE, Tree, read_message, write
+from support import BIN, FAKE_IO, FAKE_TY, TY_TABLE, Tree, did_open, initialize, read_message, write
 from ty_lsp.executable import sha256_of
 from ty_lsp.frames import frame
 from ty_lsp.messages import Json, Message
@@ -174,15 +174,7 @@ class TestRelayEndToEnd(Tree):
             with self.subTest(value=value):
                 if value is not None:
                     env['_RJEM_MALLOC_CONF'] = value
-                run = subprocess.run(
-                    [sys.executable, SCRIPT],
-                    check=False,
-                    input=frame({'jsonrpc': '2.0', 'method': 'exit'}),
-                    capture_output=True,
-                    env=env,
-                    cwd=self.root,
-                    timeout=30,
-                )
+                run = self.run_relay({'jsonrpc': '2.0', 'method': 'exit'}, env=env)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 with open(self.p('fake.log')) as f:
                     self.assertEqual(f.read(), 'background_thread:true' if value is None else value)
@@ -192,26 +184,14 @@ class TestRelayEndToEnd(Tree):
         write(os.path.join(api, 'pyproject.toml'), TY_TABLE)
         venv_ty = os.path.join(api, '.venv', 'bin', 'ty')
         self.fake_ty(FAKE_TY, venv_ty)
-        frames = [
-            {
-                'jsonrpc': '2.0',
-                'id': 0,
-                'method': 'initialize',
-                'params': {'rootUri': to_uri(self.p('main')), 'rootPath': self.p('main'), 'capabilities': {}},
-            },
-            {'jsonrpc': '2.0', 'id': 1, 'method': 'shutdown'},
-            {'jsonrpc': '2.0', 'method': 'exit'},
-        ]
         env = {k: v for k, v in os.environ.items() if k != 'TY_LSP_BIN'}
         env.update(FAKE_LOG=self.p('fake.log'), FAKE_ARGV0=self.p('argv0'), XDG_CACHE_HOME=self.p('cache'))
-        run = subprocess.run(
-            [sys.executable, SCRIPT],
-            check=False,
-            input=b''.join(frame(m) for m in frames),
-            capture_output=True,
+        run = self.run_relay(
+            initialize(self.p('main')),
+            {'jsonrpc': '2.0', 'id': 1, 'method': 'shutdown'},
+            {'jsonrpc': '2.0', 'method': 'exit'},
             env=env,
             cwd=self.p('main'),
-            timeout=30,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         with open(self.p('argv0')) as f:
@@ -223,39 +203,14 @@ class TestRelayEndToEnd(Tree):
             write(os.path.join(api, 'pyproject.toml'), TY_TABLE)
         fake = self.fake_ty(FAKE_TY)
         log = self.p('fake.log')
-        frames = [
-            {
-                'jsonrpc': '2.0',
-                'id': 0,
-                'method': 'initialize',
-                'params': {'rootUri': to_uri(self.p('main')), 'rootPath': self.p('main'), 'capabilities': {}},
-            },
+        run = self.run_relay(
+            initialize(self.p('main')),
             {'jsonrpc': '2.0', 'method': 'initialized', 'params': {}},
-            {
-                'jsonrpc': '2.0',
-                'method': 'textDocument/didOpen',
-                'params': {
-                    'textDocument': {
-                        'uri': to_uri(os.path.join(wt_api, 'x.py')),
-                        'languageId': 'python',
-                        'version': 1,
-                        'text': '',
-                    }
-                },
-            },
+            did_open(os.path.join(wt_api, 'x.py'), ''),
             {'jsonrpc': '2.0', 'id': 1, 'method': 'shutdown'},
             {'jsonrpc': '2.0', 'method': 'exit'},
-        ]
-        data = b''.join(frame(m) for m in frames)
-        env = dict(os.environ, TY_LSP_BIN=fake, FAKE_LOG=log)
-        run = subprocess.run(
-            [sys.executable, SCRIPT],
-            check=False,
-            input=data,
-            capture_output=True,
-            env=env,
+            env=dict(os.environ, TY_LSP_BIN=fake, FAKE_LOG=log),
             cwd=self.p('main'),
-            timeout=30,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         with open(log) as f:

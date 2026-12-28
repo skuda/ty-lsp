@@ -66,6 +66,7 @@ class Client:
             (inp, to), (back, out) = os.pipe(), os.pipe()
 
             def serve() -> None:
+                # Closing the pipes when the server ends lets a waiting answer() fail instead of waiting on.
                 with open(inp, 'rb') as reader, open(out, 'wb') as writer:
                     Server(tools, reader, writer).serve()
 

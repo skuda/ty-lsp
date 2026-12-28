@@ -24,8 +24,7 @@ class TestWithTy(Tree):
     def setUp(self) -> None:
         super().setUp()
         env = unittest.mock.patch.dict(os.environ, TY_LSP_BIN=TY, TY_LSP_MEMORY_MAX='off')
-        env.start()
-        self.addCleanup(env.stop)
+        self.enterContext(env)
         write(self.p('api', 'pyproject.toml'), '[tool.ty.src]\nexclude = ["skipped"]\n')
         write(self.p('client', 'ty.toml'))
         write(self.p('client', 'main.py'), 'def start() -> str:\n    return 1\n')

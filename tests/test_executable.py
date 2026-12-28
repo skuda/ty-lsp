@@ -9,9 +9,7 @@ from ty_lsp.executable import find_ty, sha256_of
 class TestBinary(Tree):
     def venv_ty(self, body: str = '#!/bin/sh\nexit 0\n') -> str:
         ty = self.p('backend', 'api', '.venv', 'bin', 'ty')
-        write(ty, body)
-        os.chmod(ty, 0o755)
-        return ty
+        return self.fake_ty(body, ty)
 
     def find(self) -> str:
         found = find_ty([self.p('backend', 'api')], self.root, {'PATH': '', 'XDG_CACHE_HOME': self.p('cache')})
@@ -53,8 +51,7 @@ class TestBinary(Tree):
     def test_cached_copy_with_other_bytes_is_copied_again(self) -> None:
         ty = self.venv_ty('#!/bin/sh\necho a\n')
         entry = self.cache_entry(ty)
-        write(entry, '#!/bin/sh\n')  # e.g. cut short by a crash
-        os.chmod(entry, 0o755)
+        self.fake_ty('#!/bin/sh\n', entry)  # e.g. cut short by a crash
         self.assertEqual(self.find(), entry)
         with open(entry) as f:
             self.assertEqual(f.read(), '#!/bin/sh\necho a\n')

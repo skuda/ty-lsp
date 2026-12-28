@@ -6,7 +6,7 @@ import unittest
 import unittest.mock
 from typing import override
 
-from support import TY_TABLE, ChangedFiles, max_watched, write
+from support import TY_TABLE, ChangedFiles, did_open, max_watched, write
 from ty_lsp.files import compared
 from ty_lsp.frames import read_frame
 from ty_lsp.relay import Relay
@@ -46,7 +46,7 @@ class TestChangedFiles(ChangedFiles):
         write(self.p('sub', 'pyproject.toml'), TY_TABLE)
         write(self.p('sub', 'x.py'), 'a = 1\n')
         write(self.p('pkg', 'open.py'), 'b = 2\n')
-        got = self.bodies(self.did_open(self.p('sub', 'x.py')))
+        got = self.bodies(did_open(self.p('sub', 'x.py')))
         self.assertEqual(
             [b['method'] for b in got],
             [
@@ -190,7 +190,7 @@ class TestChangedFiles(ChangedFiles):
             [('pkg/edit.py', 2)],
         )
         write(self.p('pkg', 'keep.py'), 'a = 22\n')
-        got = self.bodies(self.did_open(self.p('pkg', 'edit.py')))
+        got = self.bodies(did_open(self.p('pkg', 'edit.py')))
         self.assertEqual(self.watched(got), [('pkg/keep.py', 2)])
 
     def test_changes_that_no_scan_has_seen_are_reported_after_a_nested_folder_is_added(self) -> None:
@@ -231,7 +231,7 @@ class TestChangedFiles(ChangedFiles):
         write(os.path.join(sub, 'pyproject.toml'), TY_TABLE)
         write(os.path.join(sub, 'mod.py'), 'a = 1\n')
         self.request()
-        self.bodies(self.did_open(os.path.join(sub, 'x.py')))
+        self.bodies(did_open(os.path.join(sub, 'x.py')))
         self.bodies(self.did_close(os.path.join(sub, 'x.py')))
         shutil.rmtree(sub)
         write(sub, 'not a directory\n')
@@ -298,7 +298,7 @@ class TestChangedFiles(ChangedFiles):
             self.request()
             self.assertEqual(self.relay.unwatched, {self.root})
             write(os.path.join(sub, 'mod.py'), 'a = 22\n')  # no scan compares it now
-            got = self.bodies(self.did_open(os.path.join(sub, 'x.py')))
+            got = self.bodies(did_open(os.path.join(sub, 'x.py')))
             self.assertEqual([b['method'] for b in got], ['workspace/didChangeWorkspaceFolders'])
             self.bodies(self.did_close(os.path.join(sub, 'x.py')))
             os.unlink(os.path.join(sub, 'old.py'))
@@ -318,7 +318,7 @@ class TestChangedFiles(ChangedFiles):
         wt = self.p('.claude', 'worktrees', 'w')
         write(os.path.join(wt, 'pyproject.toml'), TY_TABLE)
         write(os.path.join(wt, 'pkg', 'mod.py'), 'a = 1\n')
-        got = self.bodies(self.did_open(os.path.join(wt, 'pkg', 'mod.py')))
+        got = self.bodies(did_open(os.path.join(wt, 'pkg', 'mod.py')))
         self.assertEqual([b['method'] for b in got], ['workspace/didChangeWorkspaceFolders'])
         write(os.path.join(wt, 'pkg', 'other.py'), 'b = 2\n')
         self.assertEqual(self.watched(self.request()), [('.claude/worktrees/w/pkg/other.py', 1)])

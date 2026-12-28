@@ -6,9 +6,9 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from typing import cast, override
+from typing import override
 
-from support import FAKE_TY, SCRIPT, TY_TABLE, Notification, Tree, read_message, write
+from support import FAKE_TY, SCRIPT, TY_TABLE, Notification, Tree, body, did_open, read_message, write
 from ty_lsp.frames import frame
 from ty_lsp.messages import Json, Message, RequestId
 from ty_lsp.relay import Relay, fit_configuration, rewrite_initialize, whole_text_sync
@@ -56,13 +56,6 @@ class TestInitializeRewrite(Tree):
 
 
 class TestFolderAddition(Tree):
-    def did_open(self, path: str) -> Message:
-        return {
-            'jsonrpc': '2.0',
-            'method': 'textDocument/didOpen',
-            'params': {'textDocument': {'uri': to_uri(path), 'languageId': 'python', 'version': 1, 'text': ''}},
-        }
-
     @override
     def setUp(self) -> None:
         super().setUp()
@@ -73,18 +66,18 @@ class TestFolderAddition(Tree):
         self.relay = Relay(io.BytesIO(), [self.main_api])
 
     def test_file_of_an_unknown_project_adds_its_folder_once(self) -> None:
-        extra = self.relay.before_forward(self.did_open(os.path.join(self.wt_api, 'core', 'x.py')))
+        extra = self.relay.before_forward(did_open(os.path.join(self.wt_api, 'core', 'x.py'), ''))
         self.assertEqual(len(extra), 1)
-        body = json.loads(extra[0].split(b'\r\n\r\n', 1)[1])
-        self.assertEqual(body['method'], 'workspace/didChangeWorkspaceFolders')
-        self.assertEqual(body['params']['event']['added'], [{'uri': to_uri(self.wt_api), 'name': 'api'}])
-        self.assertEqual(self.relay.before_forward(self.did_open(os.path.join(self.wt_api, 'y.py'))), [])
+        msg = body(extra[0])
+        self.assertEqual(msg['method'], 'workspace/didChangeWorkspaceFolders')
+        self.assertEqual(msg['params']['event']['added'], [{'uri': to_uri(self.wt_api), 'name': 'api'}])
+        self.assertEqual(self.relay.before_forward(did_open(os.path.join(self.wt_api, 'y.py'), '')), [])
 
     def test_file_of_a_known_folder_adds_nothing(self) -> None:
-        self.assertEqual(self.relay.before_forward(self.did_open(os.path.join(self.main_api, 'x.py'))), [])
+        self.assertEqual(self.relay.before_forward(did_open(os.path.join(self.main_api, 'x.py'), '')), [])
 
     def test_file_without_a_project_adds_nothing(self) -> None:
-        self.assertEqual(self.relay.before_forward(self.did_open(self.p('main', 'scripts', 'y.py'))), [])
+        self.assertEqual(self.relay.before_forward(did_open(self.p('main', 'scripts', 'y.py'), '')), [])
 
     def test_other_messages_add_nothing(self) -> None:
         self.assertEqual(self.relay.before_forward({'jsonrpc': '2.0', 'id': 4, 'method': 'textDocument/hover'}), [])
@@ -93,10 +86,10 @@ class TestFolderAddition(Tree):
     def test_root_folder_without_config_does_not_hide_a_project(self) -> None:
         # initialize found no project, e.g. pyproject.toml held merge conflict markers at that moment
         relay = Relay(io.BytesIO(), [self.p('wt')])
-        extra = relay.before_forward(self.did_open(os.path.join(self.wt_api, 'x.py')))
+        extra = relay.before_forward(did_open(os.path.join(self.wt_api, 'x.py'), ''))
         self.assertEqual(len(extra), 1)
-        body = json.loads(extra[0].split(b'\r\n\r\n', 1)[1])
-        self.assertEqual(body['params']['event']['added'], [{'uri': to_uri(self.wt_api), 'name': 'api'}])
+        msg = body(extra[0])
+        self.assertEqual(msg['params']['event']['added'], [{'uri': to_uri(self.wt_api), 'name': 'api'}])
 
     def test_folder_whose_config_is_repaired_reports_it_changed_once(self) -> None:
         for name, repaired in (('pyproject.toml', TY_TABLE), ('ty.toml', '[rules]\n')):
@@ -105,12 +98,12 @@ class TestFolderAddition(Tree):
                 write(os.path.join(root, name), '<<<<<<< HEAD\n')  # not valid TOML when the relay starts
                 relay = Relay(io.BytesIO(), [root])
                 write(os.path.join(root, name), repaired)
-                extra = relay.before_forward(self.did_open(os.path.join(root, 'src', 'x.py')))
+                extra = relay.before_forward(did_open(os.path.join(root, 'src', 'x.py'), ''))
                 self.assertEqual(len(extra), 1)
-                body = json.loads(extra[0].split(b'\r\n\r\n', 1)[1])
-                self.assertEqual(body['method'], 'workspace/didChangeWatchedFiles')
-                self.assertEqual(body['params']['changes'], [{'uri': to_uri(os.path.join(root, name)), 'type': 2}])
-                self.assertEqual(relay.before_forward(self.did_open(os.path.join(root, 'y.py'))), [])
+                msg = body(extra[0])
+                self.assertEqual(msg['method'], 'workspace/didChangeWatchedFiles')
+                self.assertEqual(msg['params']['changes'], [{'uri': to_uri(os.path.join(root, name)), 'type': 2}])
+                self.assertEqual(relay.before_forward(did_open(os.path.join(root, 'y.py'), '')), [])
 
     def test_worktree_inside_a_known_project_gets_its_own_folder(self) -> None:
         repo = self.p('repo')
@@ -118,17 +111,17 @@ class TestFolderAddition(Tree):
         for d in (repo, wt):
             write(os.path.join(d, 'pyproject.toml'), TY_TABLE)
         relay = Relay(io.BytesIO(), [repo])
-        extra = relay.before_forward(self.did_open(os.path.join(wt, 'src', 'x.py')))
+        extra = relay.before_forward(did_open(os.path.join(wt, 'src', 'x.py'), ''))
         self.assertEqual(len(extra), 1)
-        body = json.loads(extra[0].split(b'\r\n\r\n', 1)[1])
-        self.assertEqual(body['params']['event']['added'], [{'uri': to_uri(wt), 'name': 'w'}])
+        msg = body(extra[0])
+        self.assertEqual(msg['params']['event']['added'], [{'uri': to_uri(wt), 'name': 'w'}])
 
     def test_dot_dot_in_a_file_uri_does_not_hide_a_project(self) -> None:
         path = os.path.join(self.main_api, '..', '..', '..', 'wt', 'backend', 'api', 'x.py')
-        extra = self.relay.before_forward(self.did_open(path))
+        extra = self.relay.before_forward(did_open(path, ''))
         self.assertEqual(len(extra), 1)
-        body = json.loads(extra[0].split(b'\r\n\r\n', 1)[1])
-        self.assertEqual(body['params']['event']['added'], [{'uri': to_uri(self.wt_api), 'name': 'api'}])
+        msg = body(extra[0])
+        self.assertEqual(msg['params']['event']['added'], [{'uri': to_uri(self.wt_api), 'name': 'api'}])
 
 
 class TestWholeTextSync(unittest.TestCase):
@@ -222,13 +215,7 @@ class TestDiskResync(Tree):
         self.uri = to_uri(self.path)
         write(self.path, 'a = 1\n')
         self.relay = Relay(io.BytesIO(), [self.root])
-        self.relay.before_forward(
-            {
-                'jsonrpc': '2.0',
-                'method': 'textDocument/didOpen',
-                'params': {'textDocument': {'uri': self.uri, 'languageId': 'python', 'version': 1, 'text': 'a = 1\n'}},
-            }
-        )
+        self.relay.before_forward(did_open(self.path))
 
     def request(self) -> list[Notification]:
         """The reopen frames sent before a request (TestChangedFiles covers the watched-file report)."""
@@ -240,7 +227,7 @@ class TestDiskResync(Tree):
                 'params': {'textDocument': {'uri': self.uri}},
             }
         )
-        bodies = [cast(Notification, json.loads(f.split(b'\r\n\r\n', 1)[1])) for f in extra]
+        bodies = [body(f) for f in extra]
         return [b for b in bodies if b['method'] != 'workspace/didChangeWatchedFiles']
 
     def notify(self, method: str, **params: Json) -> list[bytes]:
@@ -285,7 +272,7 @@ class TestDiskResync(Tree):
         write(other, 'x = 1\n')
         write(self.path, 'b = 2\n')
         got = [
-            json.loads(f.split(b'\r\n\r\n', 1)[1])
+            body(f)
             for f in self.notify(
                 'textDocument/didOpen',
                 textDocument={'uri': to_uri(other), 'languageId': 'python', 'version': 1, 'text': 'x = 1\n'},

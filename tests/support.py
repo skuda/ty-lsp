@@ -4,25 +4,27 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
 import time
 import unittest
 import unittest.mock
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from typing import IO, TypedDict, cast, override
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'plugins', 'ty-lsp'))
+sys.path.insert(
+    0, PLUGIN := os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'plugins', 'ty-lsp')
+)
 
 from ty_lsp import relay, scan
-from ty_lsp.frames import read_frame
+from ty_lsp.frames import frame, read_frame
 from ty_lsp.messages import FileEvent, Message, TextDocument
 from ty_lsp.relay import Relay
 from ty_lsp.uris import to_path, to_uri
 from ty_lsp.watch import fsevents
 
-PLUGIN = sys.path[0]
 BIN = os.path.join(PLUGIN, 'bin')
 SCRIPT = os.path.join(BIN, 'ty-lsp-server')
 TY_TABLE = '[project]\nname = "x"\n\n[tool.ty.rules]\n'
@@ -88,6 +90,7 @@ def write(path: str, text: str = '') -> None:
 
 
 class Params(TypedDict, total=False):
+    event: dict[str, list[dict[str, str]]]
     changes: list[FileEvent]
     textDocument: TextDocument
 
@@ -95,6 +98,27 @@ class Params(TypedDict, total=False):
 class Notification(TypedDict):
     method: str
     params: Params
+
+
+def body(data: bytes) -> Notification:
+    return cast(Notification, json.loads(data.split(b'\r\n\r\n', 1)[1]))
+
+
+def initialize(root: str) -> Message:
+    return {
+        'jsonrpc': '2.0',
+        'id': 0,
+        'method': 'initialize',
+        'params': {'rootUri': to_uri(root), 'rootPath': root, 'capabilities': {}},
+    }
+
+
+def did_open(path: str, text: str = 'a = 1\n') -> Message:
+    return {
+        'jsonrpc': '2.0',
+        'method': 'textDocument/didOpen',
+        'params': {'textDocument': {'uri': to_uri(path), 'languageId': 'python', 'version': 1, 'text': text}},
+    }
 
 
 def read_message(pipe: IO[bytes]) -> Message:
@@ -108,9 +132,20 @@ class Tree(unittest.TestCase):
 
     @override
     def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = os.path.realpath(tmp.name)
+        self.root = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def run_relay(
+        self, *messages: Message, env: Mapping[str, str], cwd: str | None = None
+    ) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [sys.executable, SCRIPT],
+            check=False,
+            input=b''.join(frame(m) for m in messages),
+            capture_output=True,
+            env=env,
+            cwd=self.root if cwd is None else cwd,
+            timeout=30,
+        )
 
     def p(self, *parts: str) -> str:
         return os.path.join(self.root, *parts)
@@ -156,20 +191,13 @@ class ChangedFiles(Tree):
         for name in ('keep.py', 'edit.py', 'gone.py', 'open.py'):
             write(self.p('pkg', name), 'a = 1\n')
         self.relay = Relay(io.BytesIO(), [self.root])
-        self.relay.before_forward(self.did_open(self.p('pkg', 'open.py')))
-
-    def did_open(self, path: str) -> Message:
-        return {
-            'jsonrpc': '2.0',
-            'method': 'textDocument/didOpen',
-            'params': {'textDocument': {'uri': to_uri(path), 'languageId': 'python', 'version': 1, 'text': 'a = 1\n'}},
-        }
+        self.relay.before_forward(did_open(self.p('pkg', 'open.py')))
 
     def did_close(self, path: str) -> Message:
         return {'jsonrpc': '2.0', 'method': 'textDocument/didClose', 'params': {'textDocument': {'uri': to_uri(path)}}}
 
     def bodies(self, msg: Message) -> list[Notification]:
-        return [cast(Notification, json.loads(f.split(b'\r\n\r\n', 1)[1])) for f in self.relay.before_forward(msg)]
+        return [body(f) for f in self.relay.before_forward(msg)]
 
     def request(self) -> list[Notification]:
         return self.bodies({'jsonrpc': '2.0', 'id': 7, 'method': 'textDocument/references', 'params': {}})
