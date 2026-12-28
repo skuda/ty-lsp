@@ -65,7 +65,6 @@ copied unchanged.
 
 import os
 import sys
-from dataclasses import dataclass
 from typing import IO, cast
 
 from ty_lsp.files import compared, look, read_text
@@ -122,13 +121,11 @@ def fit_configuration(msg: Message | None, asked: dict[RequestId, int]) -> Messa
     return {**msg, 'result': (result + [fill] * count)[:count]}
 
 
-@dataclass
 class OpenDocument:
     """An open document as ty has it. text is None when it is not known."""
 
-    language: str | None
-    version: int | None
-    text: str | None
+    def __init__(self, language: str | None, version: int | None, text: str | None) -> None:
+        self.language, self.version, self.text = language, version, text
 
 
 class Relay:
@@ -237,7 +234,7 @@ class Relay:
         old = self.disk
         new, coverage = self.scan()
         self.held = False
-        if new == old:  # the usual case; the loop below sorts every path
+        if new == old:  # the usual case; skip the search for changed paths
             self.coverage = coverage
             return []
         open_paths = set()  # the open documents and their ancestor directories
@@ -248,7 +245,7 @@ class Relay:
                 path = os.path.dirname(path)
         changes: list[FileEvent] = []
         any_switched = False
-        for path in sorted(old.keys() | new.keys()):
+        for path in sorted({path for path, _ in old.items() ^ new.items()}):
             before, after = old.get(path), new.get(path)
             switched = before is not None and after is not None and (before == DIR) != (after == DIR)
             if before is not None and (after is None or switched):
@@ -257,8 +254,6 @@ class Relay:
                     new[path] = before
                     self.held = self.held or not unknown
                     continue
-            if before == after:
-                continue
             uri = to_uri(path)
             if switched:
                 changes += [{'uri': uri, 'type': 3}, {'uri': uri, 'type': 1}]

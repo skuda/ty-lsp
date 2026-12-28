@@ -8,7 +8,7 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from typing import IO, cast
 
-from ty_lsp.frames import frame, read_frame
+from ty_lsp.frames import decoded, frame, read_raw
 from ty_lsp.mcp import lsp
 from ty_lsp.messages import NOT_COMPARED, Message, Object
 from ty_lsp.uris import to_path, to_uri, workspace_folder
@@ -116,29 +116,30 @@ class Ty:
             pass
 
     def read_answers(self, pipe: IO[bytes], inbox: Inbox, outbox: Outbox) -> None:
-        while True:
-            raw, msg = read_frame(pipe)
-            if raw is None:
-                inbox.put(None)
-                return
-            if msg is None:
-                continue
-            if 'method' not in msg:
-                inbox.put(msg)
-                continue
-            method = msg['method']
-            params = msg.get('params') or {}
-            if 'id' in msg:
-                if method == 'workspace/configuration':  # for each folder, also a later one
-                    items = cast(Sequence[Mapping[str, str]], params['items'])
-                    self.folders.update(to_path(i['scopeUri']) for i in items if i.get('scopeUri'))
-                outbox.put({'id': msg['id'], **self.answer(method, params)})
-            elif method == 'window/showMessage' and params.get('type') == 1:
-                text = cast(str, params['message'])
-                if text not in self.problems:
-                    self.problems.append(text)
-            elif method == 'telemetry/event' and NOT_COMPARED in params:
-                self.stale.append(cast(str, params[NOT_COMPARED]))
+        while (parts := read_raw(pipe)) is not None:
+            self.receive(decoded(parts[1]), inbox, outbox)
+            del parts
+        inbox.put(None)
+
+    def receive(self, msg: Message | None, inbox: Inbox, outbox: Outbox) -> None:
+        if msg is None:
+            return
+        if 'method' not in msg:
+            inbox.put(msg)
+            return
+        method = msg['method']
+        params = msg.get('params') or {}
+        if 'id' in msg:
+            if method == 'workspace/configuration':  # for each folder, also a later one
+                items = cast(Sequence[Mapping[str, str]], params['items'])
+                self.folders.update(to_path(i['scopeUri']) for i in items if i.get('scopeUri'))
+            outbox.put({'id': msg['id'], **self.answer(method, params)})
+        elif method == 'window/showMessage' and params.get('type') == 1:
+            text = cast(str, params['message'])
+            if text not in self.problems:
+                self.problems.append(text)
+        elif method == 'telemetry/event' and NOT_COMPARED in params:
+            self.stale.append(cast(str, params[NOT_COMPARED]))
 
     @staticmethod
     def answer(method: str, params: Object) -> Message:

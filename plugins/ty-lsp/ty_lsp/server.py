@@ -38,28 +38,30 @@ def end_ty_on_sigterm(server: subprocess.Popen[bytes]) -> None:
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 
+def copy_frame(header: bytes, body: bytes, dst: IO[bytes], relay: Relay, init_id: RequestId) -> RequestId:
+    raw = header + body
+    # Decode only the frames that can matter: an answer can hold tens of thousands of symbols.
+    msg = decoded(body) if init_id is not None or b'workspace/configuration' in body else None
+    if msg is not None:
+        if msg.get('method') == 'workspace/configuration':
+            params = msg.get('params') or {}
+            relay.asked[msg.get('id')] = len(cast(list[object], params.get('items') or []))
+        elif 'method' not in msg and init_id is not None and msg.get('id') == init_id:
+            raw, init_id = frame(whole_text_sync(msg)), None
+    dst.write(raw)  # one call per frame: the relay's main thread can write a notification
+    dst.flush()
+    return init_id
+
+
 def copy_out(server: subprocess.Popen[bytes], dst: IO[bytes], relay: Relay, init_id: RequestId) -> None:
     """Copy ty's stdout to ours, with ty's answer to the initialize request init_id passed through
     whole_text_sync, and note in relay.asked the number of items of each workspace/configuration request.
     When ty closes it, end this process with ty's exit code, so the relay never outlives the server
     while it waits on stdin."""
     assert server.stdout is not None
-    while True:
-        parts = read_raw(server.stdout)
-        if parts is None:
-            break
-        header, body = parts
-        raw = header + body
-        # Decode only the frames that can matter: an answer can hold tens of thousands of symbols.
-        msg = decoded(body) if init_id is not None or b'workspace/configuration' in body else None
-        if msg is not None:
-            if msg.get('method') == 'workspace/configuration':
-                params = msg.get('params') or {}
-                relay.asked[msg.get('id')] = len(cast(list[object], params.get('items') or []))
-            elif 'method' not in msg and init_id is not None and msg.get('id') == init_id:
-                raw, init_id = frame(whole_text_sync(msg)), None
-        dst.write(raw)  # one call per frame: the relay's main thread can write a notification
-        dst.flush()
+    while (parts := read_raw(server.stdout)) is not None:
+        init_id = copy_frame(*parts, dst, relay, init_id)
+        del parts
     try:
         code = server.wait(timeout=10)
     except subprocess.TimeoutExpired:

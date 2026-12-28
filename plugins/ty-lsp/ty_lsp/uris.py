@@ -1,12 +1,16 @@
 import os
 import pathlib
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from ty_lsp.messages import Object
 
 
 def to_uri(path: str) -> str:
-    return pathlib.Path(path).as_uri()
+    # Path preserves .. in a client's rootPath, which can cross a symbolic link.
+    absolute = pathlib.Path(path)
+    if not absolute.is_absolute():
+        raise ValueError("relative paths can't be expressed as file URIs")
+    return 'file://' + quote(os.fsencode(absolute))
 
 
 def to_path(uri: str) -> str:

@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 from typing import cast, override
 
 from support import FAKE_TY, SCRIPT, TY_TABLE, Notification, Tree, read_message, write
@@ -12,6 +13,12 @@ from ty_lsp.frames import frame
 from ty_lsp.messages import Json, Message, RequestId
 from ty_lsp.relay import Relay, fit_configuration, rewrite_initialize, whole_text_sync
 from ty_lsp.uris import to_uri
+
+
+class TestFileUri(Tree):
+    def test_file_uri_quotes_the_bytes_of_a_path(self) -> None:
+        path = self.p('100% café ' + os.fsdecode(b'\xff') + '.py')
+        self.assertEqual(to_uri(path), Path(path).as_uri())
 
 
 class TestInitializeRewrite(Tree):
