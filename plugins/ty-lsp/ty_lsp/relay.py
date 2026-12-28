@@ -62,57 +62,42 @@ pyproject.toml that is valid TOML and has a [tool.ty] table.
 Server-to-client traffic other than the answer of item 5 is
 copied unchanged.
 """
-import os
-import stat
-import sys
 
-from ty_lsp.frames import frame
+import os
+import sys
+from typing import IO, cast
+
+from ty_lsp.files import compared, look, read_text
+from ty_lsp.frames import frame, notification
+from ty_lsp.messages import NOT_COMPARED, DocumentParams, FileEvent, Message, Object, RequestId
 from ty_lsp.projects import project_folders, project_for_file
-from ty_lsp.scan import DIR, MAX_WATCHED, compared, config_paths, config_state, disk_state, look
-from ty_lsp.uris import to_path, to_uri
+from ty_lsp.scan import DIR, MAX_WATCHED, State, config_paths, config_state, disk_state
+from ty_lsp.uris import to_path, to_uri, workspace_folder
 from ty_lsp.watch import WATCH
 
-NOT_COMPARED = 'tyLspNotCompared'  # the key of a telemetry/event with the path of a folder over MAX_WATCHED
 
-
-def rewrite_initialize(msg, cwd):
+def rewrite_initialize(msg: Message, cwd: str) -> tuple[Message, list[str]]:
     """Return (message, folders) with the workspace folders replaced by the ty project folders."""
     params = msg.get('params') or {}
-    root_uri = params.get('rootUri')
-    root = to_path(root_uri) if root_uri else (params.get('rootPath') or cwd)
+    root_uri = cast(str | None, params.get('rootUri'))
+    root = to_path(root_uri) if root_uri else (cast(str | None, params.get('rootPath')) or cwd)
     folders = project_folders(root)
     if folders == [root]:
         return msg, folders
-    params = dict(params, rootUri=to_uri(folders[0]), rootPath=folders[0],
-                  workspaceFolders=[{'uri': to_uri(f), 'name': os.path.basename(f)} for f in folders])
-    return dict(msg, params=params), folders
+    updated: Object = {
+        **params,
+        'rootUri': to_uri(folders[0]),
+        'rootPath': folders[0],
+        'workspaceFolders': [workspace_folder(f) for f in folders],
+    }
+    return {**msg, 'params': updated}, folders
 
 
-def read_text(path):
-    """The file's text as Claude Code reads it (UTF-8, line endings kept), or None when it is not a
-    regular file or cannot be read. The open does not wait for a writer: a named pipe at the path
-    would block it."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    except OSError:
-        return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        with os.fdopen(fd, encoding='utf-8', errors='replace', newline='') as f:
-            fd = None
-            return f.read()
-    except OSError:
-        return None
-    finally:
-        if fd is not None:
-            os.close(fd)
-
-
-def whole_text_sync(msg):
+def whole_text_sync(msg: Message) -> Message:
     """msg, ty's answer to initialize, with incremental text sync (2) replaced by whole-text sync (1)
     (item 5 of the module docstring)."""
-    caps = (msg.get('result') or {}).get('capabilities') if isinstance(msg.get('result'), dict) else None
+    result = msg.get('result')
+    caps = result.get('capabilities') if isinstance(result, dict) else None
     if not isinstance(caps, dict):
         return msg
     sync = caps.get('textDocumentSync')
@@ -123,58 +108,66 @@ def whole_text_sync(msg):
     return msg
 
 
-def fit_configuration(msg, asked):
+def fit_configuration(msg: Message | None, asked: dict[RequestId, int]) -> Message | None:
     """The client's answer msg with one entry for each item that ty asked for (item 6 of the module
     docstring), or None when msg needs no change. asked maps the id of each open
     workspace/configuration request to its number of items."""
-    if not isinstance(msg, dict) or 'method' in msg:
+    if msg is None or 'method' in msg:
         return None
     count, result = asked.pop(msg.get('id'), None), msg.get('result')
     if count is None or not isinstance(result, list) or len(result) == count:
         return None
     fill = result[0] if len(result) == 1 else None
-    return dict(msg, result=(result + [fill] * count)[:count])
+    return {**msg, 'result': (result + [fill] * count)[:count]}
+
+
+class OpenDocument:
+    """An open document as ty has it. text is None when it is not known."""
+
+    def __init__(self, language: str | None, version: int | None, text: str | None) -> None:
+        self.language, self.version, self.text = language, version, text
 
 
 class Relay:
-    def __init__(self, server_stdin, folders, client=None):
+    def __init__(self, server_stdin: IO[bytes], folders: list[str], client: IO[bytes] | None = None) -> None:
         self.server_stdin, self.client = server_stdin, client
-        self.asked = {}  # id of each open workspace/configuration request of ty -> its number of items
+        # id of each open workspace/configuration request of ty -> its number of items
+        self.asked: dict[RequestId, int] = {}
         self.folders = [os.path.normpath(f) for f in folders]
-        # uri -> [languageId, version, text] of each open document as ty has it; text None = not known
-        self.docs = {}
-        self.unwatched = set()  # folders over MAX_WATCHED
+        self.docs: dict[str, OpenDocument] = {}  # by uri
+        self.unwatched: set[str] = set()  # folders over MAX_WATCHED
         self.held = False  # whether the last scan kept a path only for an open document; a didClose can end that
         # path -> disk_state entry below the folders, and the coverage, of the last scan
         self.disk, self.coverage = self.scan()
 
-    def send(self, data):
+    def send(self, data: bytes) -> None:
         self.server_stdin.write(data)
         self.server_stdin.flush()
 
-    def forward(self, raw, msg):
+    def forward(self, raw: bytes, msg: Message | None) -> None:
         """Send to ty the client's frame raw, which holds msg, after the frames that belong before it."""
         for extra in self.before_forward(msg):
             self.send(extra)
         fitted = fit_configuration(msg, self.asked)
         self.send(raw if fitted is None else frame(fitted))
 
-    def before_forward(self, msg):
+    def before_forward(self, msg: Message | None) -> list[bytes]:
         """Frames to send to ty before forwarding msg."""
-        if not isinstance(msg, dict):
+        if msg is None:
             return []
-        method, params = msg.get('method'), msg.get('params') or {}
+        method = msg.get('method')
+        params = cast(DocumentParams, msg.get('params') or {})
         if method == 'textDocument/didOpen':
             doc = params['textDocument']
-            self.docs[doc['uri']] = [doc.get('languageId'), doc.get('version'), doc.get('text')]
+            self.docs[doc['uri']] = OpenDocument(doc.get('languageId'), doc.get('version'), doc.get('text'))
             return self.reopen_then_report(skip=doc['uri']) + self.project_frames(doc['uri'])
         if method == 'textDocument/didChange':
             uri = params['textDocument']['uri']
             doc = self.docs.get(uri)
-            changes = params.get('contentChanges') or []
+            changes = params.get('contentChanges', [])
             if doc is not None:
-                doc[1] = params['textDocument'].get('version')
-                doc[2] = changes[-1].get('text') if changes and 'range' not in changes[-1] else None
+                doc.version = params['textDocument'].get('version')
+                doc.text = changes[-1].get('text') if changes and 'range' not in changes[-1] else None
             return self.reopen_then_report(skip=uri)
         if method == 'textDocument/didClose':
             self.docs.pop(params['textDocument']['uri'], None)
@@ -185,46 +178,51 @@ class Relay:
             return self.reopen_then_report()
         return []
 
-    def reopen_then_report(self, skip=None):
+    def reopen_then_report(self, skip: str | None = None) -> list[bytes]:
         """The reopen frames (item 3), then the watched-file report (item 4). The scan for the report runs
         before the documents are read."""
         report = self.changed_files_frames()
         return self.resync_frames(skip=skip) + report
 
-    def scan(self, folders=None):
-        """(state, coverage) of the folders (default: all). state merges what disk_state gives for each
-        folder. coverage maps each folder, and each path that disk_state could not read, to whether the
-        scan read it (see compared). A folder over MAX_WATCHED is compared from then on by its own
-        configuration files only: coverage has the folder as not read and those files as read."""
-        state, coverage, whole = {}, {}, folders is None
-        if whole:
-            folders = self.folders
-            self.watch = WATCH([folder for folder in folders if folder not in self.unwatched])
+    def scan(self) -> tuple[State, dict[str, bool]]:
+        """Compare all folders, with a new watch. The result is that of scan_folders."""
+        self.watch = WATCH([folder for folder in self.folders if folder not in self.unwatched])
+        state, coverage = self.scan_folders(self.folders)
+        self.watch.done(len(state))
+        return state, coverage
+
+    def scan_folders(self, folders: list[str]) -> tuple[State, dict[str, bool]]:
+        """(state, coverage) of the folders. state merges what disk_state gives for each folder. coverage maps
+        each folder, and each path that disk_state could not read, to whether the scan read it (see compared). A folder
+        over MAX_WATCHED is compared from then on by its own configuration files only: coverage has the folder as not
+        read and those files as read."""
+        state: State = {}
+        coverage: dict[str, bool] = {}
         for folder in folders:
-            part, unread = (None, None) if folder in self.unwatched else disk_state(folder, self.watch)
-            if part is None:
+            found = None if folder in self.unwatched else disk_state(folder, self.watch)
+            if found is None:
                 if folder not in self.unwatched:
                     self.unwatched.add(folder)
                     self.watch.drop()  # the next scan needs no watches below folder
-                    sys.stderr.write(f'ty-lsp: {folder} has more than {MAX_WATCHED} entries to compare; the relay '
-                                     'reports only the changes of its own ty configuration files to ty\n')
+                    sys.stderr.write(
+                        f'ty-lsp: {folder} has more than {MAX_WATCHED} entries to compare; the relay '
+                        'reports only the changes of its own ty configuration files to ty\n'
+                    )
                     if self.client is not None:
-                        self.client.write(frame({'jsonrpc': '2.0', 'method': 'telemetry/event',
-                                                 'params': {NOT_COMPARED: folder}}))
+                        self.client.write(notification('telemetry/event', {NOT_COMPARED: folder}))
                         self.client.flush()
                 coverage[folder] = False
                 for path in config_paths(folder):
                     self.watch.noted[path], coverage[path] = look(path), True
-                part, unread = config_state(folder)
+                found = config_state(folder)
             else:
                 coverage[folder] = True
+            part, unread = found
             coverage.update(dict.fromkeys(unread, False))
             state.update(part)
-        if whole:
-            self.watch.done(len(state))
         return state, coverage
 
-    def changed_files_frames(self):
+    def changed_files_frames(self) -> list[bytes]:
         """A workspace/didChangeWatchedFiles notification for the paths that were created, changed or
         deleted since the last scan. A directory counts only when created or deleted, and a path that
         changed between file and directory counts as deleted and created; then the deletions come in a
@@ -237,7 +235,7 @@ class Relay:
         old = self.disk
         new, coverage = self.scan()
         self.held = False
-        if new == old:  # the usual case; the loop below sorts every path
+        if new == old:  # the usual case; skip the search for changed paths
             self.coverage = coverage
             return []
         open_paths = set()  # the open documents and their ancestor directories
@@ -246,8 +244,9 @@ class Relay:
             while path not in open_paths:
                 open_paths.add(path)
                 path = os.path.dirname(path)
-        changes, any_switched = [], False
-        for path in sorted(old.keys() | new.keys()):
+        changes: list[FileEvent] = []
+        any_switched = False
+        for path in sorted({path for path, _ in old.items() ^ new.items()}):
             before, after = old.get(path), new.get(path)
             switched = before is not None and after is not None and (before == DIR) != (after == DIR)
             if before is not None and (after is None or switched):
@@ -256,8 +255,6 @@ class Relay:
                     new[path] = before
                     self.held = self.held or not unknown
                     continue
-            if before == after:
-                continue
             uri = to_uri(path)
             if switched:
                 changes += [{'uri': uri, 'type': 3}, {'uri': uri, 'type': 1}]
@@ -268,10 +265,9 @@ class Relay:
         batches = [changes]
         if any_switched:
             batches = [[c for c in changes if c['type'] == 3], [c for c in changes if c['type'] != 3]]
-        return [frame({'jsonrpc': '2.0', 'method': 'workspace/didChangeWatchedFiles', 'params': {'changes': batch}})
-                for batch in batches if batch]
+        return [notification('workspace/didChangeWatchedFiles', {'changes': batch}) for batch in batches if batch]
 
-    def resync_frames(self, skip=None):
+    def resync_frames(self, skip: str | None = None) -> list[bytes]:
         """didClose and didOpen with the disk text for each open document other than skip whose disk text
         is not ty's."""
         frames = []
@@ -279,16 +275,15 @@ class Relay:
             if uri == skip:
                 continue
             text = read_text(to_path(uri))
-            if text is None or text == doc[2]:
+            if text is None or text == doc.text:
                 continue
-            doc[2] = text
-            frames.append(frame({'jsonrpc': '2.0', 'method': 'textDocument/didClose',
-                                 'params': {'textDocument': {'uri': uri}}}))
-            frames.append(frame({'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {
-                'uri': uri, 'languageId': doc[0], 'version': doc[1], 'text': text}}}))
+            doc.text = text
+            document = {'uri': uri, 'languageId': doc.language, 'version': doc.version, 'text': text}
+            frames.append(notification('textDocument/didClose', {'textDocument': {'uri': uri}}))
+            frames.append(notification('textDocument/didOpen', {'textDocument': document}))
         return frames
 
-    def project_frames(self, uri):
+    def project_frames(self, uri: str) -> list[bytes]:
         """A folder addition for a file whose nearest ty project is not a workspace folder yet."""
         project = project_for_file(to_path(uri))
         if project is None or project in self.folders:
@@ -298,8 +293,8 @@ class Relay:
         # state. A path that the last scan compared is left to the next scan, so its change or creation
         # since then is still reported. An entry that the last state has is not replaced.
         self.watch.drop()  # it was made without this folder
-        for path, value in self.scan([project])[0].items():
+        for path, value in self.scan_folders([project])[0].items():
             if not compared(path, self.coverage):
                 self.disk.setdefault(path, value)
-        return [frame({'jsonrpc': '2.0', 'method': 'workspace/didChangeWorkspaceFolders', 'params': {'event': {
-            'added': [{'uri': to_uri(project), 'name': os.path.basename(project)}], 'removed': []}}})]
+        event = {'added': [workspace_folder(project)], 'removed': []}
+        return [notification('workspace/didChangeWorkspaceFolders', {'event': event})]

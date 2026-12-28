@@ -2,15 +2,17 @@ import fcntl
 import os
 import sys
 import time
+from collections.abc import Callable, Sequence
 
-from ty_lsp.scan import fingerprint, look
+from ty_lsp.files import fingerprint, look
 
-LOCAL_FILESYSTEMS = ({b'apfs', b'hfs'} if sys.platform == 'darwin' else
-                     {b'ext2', b'ext3', b'ext4', b'btrfs', b'xfs', b'tmpfs'})  # see Watch
+LOCAL_FILESYSTEMS = (
+    {b'apfs', b'hfs'} if sys.platform == 'darwin' else {b'ext2', b'ext3', b'ext4', b'btrfs', b'xfs', b'tmpfs'}
+)  # see Watch
 RESCAN_SECS = 60  # see Watch
 
 
-def true_path(path):
+def true_path(path: str | bytes) -> bytes:
     """The path without symbolic links and, for a directory on macOS, with the letter case of the names on disk, as
     bytes."""
     if sys.platform == 'darwin':
@@ -25,7 +27,7 @@ def true_path(path):
     return os.fsencode(os.path.realpath(path))
 
 
-def local_filesystems(folders, mounts):
+def local_filesystems(folders: Sequence[str | bytes], mounts: Callable[[], dict[bytes, bytes]]) -> bool:
     """Whether each folder, and each mount below it, is on a filesystem of LOCAL_FILESYSTEMS. mounts gives the mount
     points and their filesystem types."""
     try:
@@ -53,31 +55,31 @@ class Watch:
     macOS has FSEvents. Both trust only a folder on LOCAL_FILESYSTEMS in the mount list as the scan starts, because a
     system does not report what another host changes."""
 
-    def __init__(self, folders):
+    def __init__(self, folders: list[str]) -> None:
         self.made = time.monotonic()
         self.noted = {folder: look(folder) for folder in folders}  # before start, which can follow a link in folder
         self.sure = self.start(folders)
 
-    def start(self, folders):
+    def start(self, folders: list[str]) -> bool:
         """Whether changed() can rely on events from now on."""
         return False
 
-    def add(self, directory):
+    def add(self, directory: str) -> None:
         """Call when the scan has opened directory and before it reads the entries, so that no change falls between
         the two."""
 
-    def drop(self):
+    def drop(self) -> None:
         """changed() is True from now on."""
         self.sure = False
 
-    def done(self, paths):
+    def done(self, paths: int) -> None:
         """Call at the end of the scan with the number of paths that it compared."""
 
-    def shared(self, st):
+    def shared(self, st: os.stat_result) -> bool:
         """Whether a change of this file can come without an event because of another hard link."""
         return st.st_nlink > 1
 
-    def stat(self, entry):
+    def stat(self, entry: os.DirEntry[str]) -> os.stat_result:
         """entry.stat(), noted when the file can change without an event in the directory of entry."""
         try:
             st = entry.stat()
@@ -89,6 +91,14 @@ class Watch:
             self.noted[entry.path] = fingerprint(st)
         return st
 
-    def changed(self):
-        return (not self.sure or time.monotonic() - self.made > RESCAN_SECS or self.event()
-                or any(look(path) != seen for path, seen in self.noted.items()))
+    def event(self) -> bool:
+        """Whether an event calls for a scan. Without an event source, scan again."""
+        return True
+
+    def changed(self) -> bool:
+        return (
+            not self.sure
+            or time.monotonic() - self.made > RESCAN_SECS
+            or self.event()
+            or any(look(path) != seen for path, seen in self.noted.items())
+        )
