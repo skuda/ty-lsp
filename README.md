@@ -304,12 +304,18 @@ other settings of Pyright were not measured.
 
 ## Tests
 
-From the repository root, run:
+From the repository root, use [uv](https://docs.astral.sh/uv/) to run the tests and checks with the
+versions in `uv.lock`:
 
 ```sh
-python3 -m unittest discover -s tests -v
+uv sync --locked
+uv run --locked python -m unittest discover -s tests -v
+uv run --locked ruff check
+uv run --locked ruff format --check
+uv run --locked ty check --python-platform linux plugins/ty-lsp/ty_lsp plugins/ty-lsp/bin/ty-lsp-* tests
+uv run --locked ty check --python-platform darwin plugins/ty-lsp/ty_lsp plugins/ty-lsp/bin/ty-lsp-* tests
 ```
 
-The relay tests use stand-ins for `ty server`. The live systemd scope tests skip when
-the systemd user manager does not answer the bus check. The MCP server tests also run a real ty,
-from `TY_LSP_TEST_BIN` or `PATH`, and skip those cases without one.
+Without uv, run `python3 -m unittest discover -s tests -v`. The MCP tests that need a real ty look for
+`TY_LSP_TEST_BIN` or `ty` on `PATH` and skip without one. The live systemd scope tests skip when the
+systemd user manager does not answer the bus check.
