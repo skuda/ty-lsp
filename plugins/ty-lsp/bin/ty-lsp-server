@@ -117,7 +117,7 @@ IN_CHANGES, IN_ONLYDIR, IN_ISDIR = 0x2 | 0x4 | 0x40 | 0x80 | 0x100 | 0x200, 0x10
 FS_STREAM, FS_SCAN = 0x10 | 0x4 | 0x2, 0x1 | 0x20 | 0x40 | 0x80
 FS_FILE, FS_DIR, FS_LINK, FS_SINCE_NOW = 0x10000, 0x20000, 0x40000, 0xFFFFFFFFFFFFFFFF
 MARKER_SECS = 0.1  # see Stream
-MIN_PATHS = 400  # see FSEvents
+MIN_PATHS = 1000  # see FSEvents
 LOCAL_FILESYSTEMS = ({b'apfs', b'hfs'} if sys.platform == 'darwin' else
                      {b'ext2', b'ext3', b'ext4', b'btrfs', b'xfs', b'tmpfs'})  # see Watch
 RESCAN_SECS = 60  # see Watch

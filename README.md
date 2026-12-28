@@ -219,7 +219,7 @@ and scans each time. Raise that limit on a host where it is low for the number o
 **macOS.** The relay uses FSEvents, which gives an event some time after the change. So before a request the
 relay makes a small file in `$TMPDIR/ty-lsp-<uid>` and waits up to 0.1 seconds for the event of that file.
 When it does not come in that time, earlier events can be late too, and the relay scans before each request
-for a time. When a scan compares fewer than 400 files and directories, the relay scans each time: on two Macs,
+for a time. When a scan compares fewer than 1,000 files and directories, the relay scans each time: on two Macs,
 that took less time than the wait. In a larger workspace, an answer can miss these changes for up to 60 seconds:
 
 - a change whose event comes after the one of the small file: macOS gives no guarantee for the order;
