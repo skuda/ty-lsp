@@ -17,6 +17,7 @@ import termios
 import textwrap
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 
@@ -353,10 +354,14 @@ class TestDiskResync(Tree):
 
 
 class ChangedFiles(Tree):
-    """A relay on a small project with one open document."""
+    """A relay on a small project with one open document. On macOS, a busy machine does not make a marker late."""
+
+    marker_secs = 5
 
     def setUp(self):
         super().setUp()
+        for name, value in (('MIN_PATHS', 0), ('MARKER_SECS', self.marker_secs)):
+            self.enterContext(unittest.mock.patch.object(srv, name, value))
         write(self.p('pyproject.toml'), TY_TABLE)
         for name in ('keep.py', 'edit.py', 'gone.py', 'open.py'):
             write(self.p('pkg', name), 'a = 1\n')
@@ -657,7 +662,7 @@ class TestChangedFilesWithoutInotify(TestChangedFiles):
         self.assertFalse(self.relay.watch.sure)
 
 
-linux_only = unittest.skipUnless(sys.platform == 'linux', 'inotify and the file mountinfo are of Linux')
+linux_only = unittest.skipUnless(sys.platform == 'linux', 'inotify is of Linux')
 
 
 @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'other systems always compare')
@@ -666,7 +671,8 @@ class TestWatch(ChangedFiles):
 
     def setUp(self):
         super().setUp()
-        if not srv.local_filesystems([self.root]):
+        mounts = srv.linux_mounts if sys.platform == 'linux' else srv.mac_mounts
+        if not srv.local_filesystems([self.root], mounts):
             self.skipTest('the temporary directory is on a filesystem without a watch')
         self.request()
         self.assertTrue(self.relay.watch.sure)
@@ -715,6 +721,31 @@ class TestWatch(ChangedFiles):
                 self.assertEqual(self.scans([('pkg/link.py', 2)]), 1)
                 os.unlink(self.p('pkg', 'link.py'))
                 self.request()
+
+    def test_a_workspace_folder_that_is_a_link_can_get_a_new_target(self):
+        for name in ('a', 'b'):
+            write(self.p(name, 'pyproject.toml'), TY_TABLE)
+            write(self.p(name, 'm.py'), 'a = 1\n')
+        link = os.path.join(os.path.dirname(self.outside()), 'current')
+        os.symlink(self.p('a'), link)
+        self.relay = srv.Relay(None, [link])
+        self.scans([])
+        os.unlink(link)
+        os.symlink(self.p('b'), link)
+        self.request()
+        self.assertEqual(self.scans([]), 0)
+        write(self.p('b', 'm.py'), 'a = 22\n')
+        self.assertEqual(len(self.request()), 1)
+
+    def test_a_workspace_folder_with_an_accent_in_its_name(self):
+        for name in ('composed \u00f3', 'decomposed o\u0301', 'Upper'):
+            with self.subTest(name=ascii(name)):
+                write(self.p(name, 'pyproject.toml'), TY_TABLE)
+                write(self.p(name, 'm.py'), 'a = 1\n')
+                self.relay = srv.Relay(None, [self.p(name)])
+                self.assertEqual(self.scans([]), 0)
+                write(self.p(name, 'm.py'), 'a = 22\n')
+                self.assertEqual(self.scans([(os.path.join(name, 'm.py'), 2)]), 1)
 
     def test_a_file_whose_other_hard_link_is_gone_is_reported(self):
         target = self.outside()
@@ -932,8 +963,7 @@ class TestWatch(ChangedFiles):
                 self.assertRaises(OSError, os.fstat, self.relay.watch.fd)
             self.request()
             write(self.p('many', 'm1.py'), 'a = 22\n')
-            if sys.platform == 'linux':  # an FSEvents stream still has the folder, and the scan is a short one
-                self.assertFalse(self.relay.watch.changed())
+            self.assertFalse(self.relay.watch.changed())
             target = self.outside()
             write(target, TY_TABLE + 'unresolved-import = "ignore"\n')
             os.unlink(self.p('pyproject.toml'))
@@ -948,13 +978,16 @@ class TestFSEvents(ChangedFiles):
     """The macOS part with a stand-in for macOS. Each marker gets the next group of the events that event() made, and
     its own event when marker_comes is true. The last flush gives the events in late."""
 
+    marker_secs = 0.01
+
     def setUp(self):
         self.groups, self.late, self.streams, self.marker_comes = [], [], [], True
-        self.addCleanup(setattr, srv.FSEvents, 'stream', None)
-        for owner, name, value in ((srv, 'WATCH', srv.FSEvents), (srv, 'local_filesystems', lambda folders: True),
+        for name, value in (('stream', None), ('small', False), ('linked', set())):
+            self.addCleanup(setattr, srv.FSEvents, name, value)
+        for owner, name, value in ((srv, 'WATCH', srv.FSEvents),
+                                   (srv, 'local_filesystems', lambda folders, mounts: True),
                                    (srv.Stream, 'create', lambda stream: self.create(stream)),
-                                   (srv.Stream, 'flush', lambda stream, call: self.flush(stream, call)),
-                                   (srv, 'MARKER_SECS', 0.01)):
+                                   (srv.Stream, 'flush', lambda stream, call: self.flush(stream, call))):
             self.enterContext(unittest.mock.patch.object(owner, name, value))
         self.home = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(unittest.mock.patch.object(srv.tempfile, 'gettempdir', lambda: self.home))
@@ -1010,10 +1043,52 @@ class TestFSEvents(ChangedFiles):
                 self.assertEqual(self.scans([]), 1)
                 self.assertEqual(self.scans([]), 0)
 
-    def test_events_of_the_stream_itself_are_no_change(self):
-        self.event(flags=srv.FS_HISTORY_DONE)
-        self.late = [(self.streams[-1].home, srv.FS_DIR)]
+    def test_only_a_python_file_in_the_directory_of_the_markers_is_a_change(self):
+        home = self.streams[-1].home
+        self.late = [(home, srv.FS_DIR), (os.path.join(home, b'1-1'), srv.FS_FILE)]
         self.assertEqual(self.scans([]), 0)
+        self.late = [(os.path.join(home, b'module.py'), srv.FS_FILE)]
+        self.assertEqual(self.scans([]), 1)
+
+    def test_the_directory_of_the_markers_can_go(self):
+        shutil.rmtree(self.streams[-1].home)
+        self.assertEqual(self.scans([]), 0)
+
+    def test_a_change_that_is_known_needs_one_marker(self):
+        number = srv.Stream.marker
+        self.streams[-1].events([(os.fsencode(self.p('pkg', 'edit.py')), srv.FS_FILE)])
+        self.assertEqual(self.scans([]), 1)
+        self.assertEqual(srv.Stream.marker, number + 1)
+
+    def test_a_small_workspace_is_compared_each_time_without_a_marker(self):
+        number = srv.Stream.marker
+        with unittest.mock.patch.object(srv, 'MIN_PATHS', 100):
+            self.event('pkg', 'edit.py')
+            for _ in range(3):
+                self.assertEqual(self.scans([]), 1)
+            self.assertEqual(srv.Stream.marker, number + 2)  # those of the first request
+        for scans in (1, 1, 0):
+            self.assertEqual(self.scans([]), scans)
+
+    def test_a_file_whose_other_hard_link_is_gone_needs_no_event(self):
+        target = os.path.join(self.home, 'other.py')
+        write(target)
+        os.link(target, self.p('pkg', 'link.py'))
+        self.event('pkg', 'link.py')
+        self.assertEqual(self.scans([('pkg/link.py', 1)]), 1)
+        os.unlink(target)
+        self.request()
+        self.assertEqual(self.scans([]), 0)
+        os.unlink(self.p('pkg', 'link.py'))
+        self.assertEqual(self.scans([('pkg/link.py', 3)]), 1)
+        self.assertEqual(srv.FSEvents.linked, set())
+
+    def test_a_folder_over_the_limit_is_in_no_stream(self):
+        with unittest.mock.patch.object(srv, 'MAX_WATCHED', 0), unittest.mock.patch.object(srv.sys, 'stderr'):
+            self.event('pkg', 'edit.py')
+            self.request()
+            self.request()
+        self.assertEqual([s.roots for s in self.streams], [[]])
 
     def test_an_event_during_a_comparison_starts_the_next_one(self):
         def disk_state(folder, watch, real=srv.disk_state):
@@ -1057,11 +1132,22 @@ class TestFSEvents(ChangedFiles):
         write(self.p('.claude', 'w', 'pyproject.toml'), TY_TABLE)
         self.relay.project_frames(srv.to_uri(self.p('.claude', 'w', 'x.py')))
         self.assertEqual(self.scans([]), 2)
-        self.assertEqual([s.folders for s in self.streams], [[self.root, self.p('.claude', 'w')]])
+        self.assertEqual([s.roots for s in self.streams],
+                         [[os.fsencode(os.path.realpath(f)) for f in (self.root, self.p('.claude', 'w'))]])
         self.assertIsNot(self.streams[-1], first)
         self.assertGreater(srv.Stream.marker, number)
         self.event('.claude', 'w', 'x.py')
         self.assertEqual(self.scans([]), 2)
+
+    def test_a_workspace_folder_that_is_a_link_gets_a_stream_for_each_target(self):
+        link = os.path.join(self.home, 'current')
+        os.symlink(self.p('pkg'), link)
+        self.relay = srv.Relay(None, [link])
+        self.assertEqual([s.roots for s in self.streams], [[os.fsencode(os.path.realpath(self.p('pkg')))]])
+        os.unlink(link)
+        os.symlink(self.root, link)
+        self.request()
+        self.assertEqual([s.roots for s in self.streams], [[os.fsencode(os.path.realpath(self.root))]])
 
     def test_an_event_that_cannot_be_read_is_a_change(self):
         with unittest.mock.patch.object(srv.Stream, 'matters', side_effect=ValueError):
@@ -1081,15 +1167,20 @@ class TestFSEvents(ChangedFiles):
 class TestStream(ChangedFiles):
     def test_a_stream_can_end_while_events_come(self):
         for i in range(60):  # a callback that Python has freed stops the process
-            stream = srv.Stream([self.root])
+            stream = srv.Stream([srv.true_path(self.root)])
             for j in range(20):
                 write(self.p('pkg', f'm{j}.py'), f'a = {i}\n')
             stream.close()
             del stream
             gc.collect()
 
+    def test_a_folder_that_is_a_pipe_does_not_hold_the_relay(self):
+        os.mkfifo(self.p('pipe'))
+        self.assertEqual(srv.true_path(self.p('pipe')), os.fsencode(self.p('pipe')))
+
     def test_the_process_can_end_with_a_stream(self):
-        code = ("import sys, support; srv = support.load('ty-lsp-server'); s = srv.Stream(sys.argv[1:])\n"
+        code = ("import sys, support; srv = support.load('ty-lsp-server')\n"
+                "s = srv.Stream([srv.true_path(sys.argv[1])])\n"
                 "for i in range(200): open(f'{sys.argv[1]}/m{i}.py', 'w').close()")
         for _ in range(5):
             done = subprocess.run([sys.executable, '-c', code, self.root], cwd=os.path.dirname(BIN))
@@ -1097,7 +1188,6 @@ class TestStream(ChangedFiles):
 
 
 class TestLocalFilesystems(Tree):
-    @linux_only
     def test_only_local_filesystems_are_watched(self):
         root = self.p('w s')
         os.mkdir(root)
@@ -1105,8 +1195,9 @@ class TestLocalFilesystems(Tree):
         def local(*mounts):
             write(self.p('mountinfo'), ''.join(
                 f'36 35 98:0 / {point} rw,noatime shared:1 - {kind} /dev/x rw\n' for point, kind in mounts))
-            return srv.local_filesystems([root], self.p('mountinfo'))
+            return self.local(root, 'mountinfo')
 
+        self.enterContext(unittest.mock.patch.object(srv, 'LOCAL_FILESYSTEMS', {b'ext4', b'xfs'}))
         point = root.replace(' ', '\\040')
         self.assertTrue(local(('/', 'ext4')))
         self.assertTrue(local(('/', 'nfs4'), (point, 'xfs')))
@@ -1117,8 +1208,18 @@ class TestLocalFilesystems(Tree):
         self.assertTrue(local(('/', 'ext4'), (point + '\rx', 'nfs4')))
         self.assertFalse(local())
         write(self.p('mountinfo'), '36 35 98:0 /\n')
-        self.assertFalse(srv.local_filesystems([root], self.p('mountinfo')))
-        self.assertFalse(srv.local_filesystems([root], self.p('absent')))
+        self.assertFalse(self.local(root, 'mountinfo'))
+        self.assertFalse(self.local(root, 'absent'))
+
+    def local(self, root, name):
+        return srv.local_filesystems([root], lambda: srv.linux_mounts(self.p(name)))
+
+    def test_a_mount_list_that_can_be_incomplete_is_not_used(self):
+        for count, points in ((3, 1), (10, 1), (11, 0), (-1, 0)):  # the relay asks for room for 3 + 8
+            with self.subTest(count):
+                libc = types.SimpleNamespace(getfsstat=lambda found, _size, _flags, n=count: n if found else 3)
+                with unittest.mock.patch.object(srv.ctypes, 'CDLL', return_value=libc):
+                    self.assertEqual(len(srv.mac_mounts()), points)
 
 
 class TestBinary(Tree):

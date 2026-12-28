@@ -209,18 +209,22 @@ On Linux and macOS, the relay leaves the scan out when the system reports no cha
 A system does not report every change, for example a write through a memory map, so the relay also scans
 when the last scan is 60 seconds old. It scans each time on another system, when the system refuses the
 events, or when the mount list at the last scan had a workspace folder or a mount below it that is not on
-ext2, ext3, ext4, Btrfs, XFS, tmpfs, APFS or HFS+.
+ext2, ext3, ext4, Btrfs, XFS or tmpfs (Linux), or APFS or HFS+ (macOS).
 
 **Linux.** The relay uses inotify. While it leaves scans out, it holds one inotify instance and a watch
 for each directory that the scan reads. They count toward the limits that all programs of the user share.
 When a watch is refused because `fs.inotify.max_user_watches` is used up, the relay gives its watches back
 and scans each time. Raise that limit on a host where it is low for the number of directories and sessions.
 
-**macOS.** The relay uses FSEvents, which gives an event some time after the change. So before each request
-the relay makes a small file in `$TMPDIR/ty-lsp-<uid>` and waits up to 0.1 seconds for the event of that
-file. When it does not come in that time, the machine is busy and earlier events can be late too, so the
-relay scans before each request for the next 60 seconds. macOS gives no guarantee for the order of events,
-so on a busy machine one answer can still miss a change that was made just before the request.
+**macOS.** The relay uses FSEvents, which gives an event some time after the change. So before a request the
+relay makes a small file in `$TMPDIR/ty-lsp-<uid>` and waits up to 0.1 seconds for the event of that file.
+When it does not come in that time, earlier events can be late too, and the relay scans before each request
+for the next 60 seconds. A scan of fewer than 400 files and directories takes less time than this wait, so
+the relay then scans each time. In a larger workspace, an answer can miss these changes for up to 60 seconds:
+
+- a change whose event comes after the one of the small file: macOS gives no guarantee for the order;
+- a write to a file that the other program still has open: macOS gives the event when the file is closed;
+- the deletion of a file that had another hard link, which was gone before the relay saw it.
 
 ### Memory limit
 
