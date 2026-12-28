@@ -8,7 +8,7 @@ Each round makes a new project and has its own seed. A difference is printed wit
 
 The README names the changes on macOS that an answer can miss for a time. One is the deletion of a file with hard links,
 so the program makes none there. Another one is a change whose event comes late, so the program repeats a round with a
-difference there. An event does not come late in the same round again, but a fault of the relay shows again."""
+difference there, and only the second run counts."""
 
 import argparse
 import io
@@ -274,14 +274,15 @@ def main() -> int:
         for seed in range(options.seed, options.seed + options.rounds):
             current = run_round(seed)
             if current.different and MACOS:
-                print('The same round again:', flush=True)
+                print('An event can come late on macOS, so this is the same round again:', flush=True)
                 current = run_round(seed)
             requests += current.requests
             left_out += current.left_out
             differences += current.different
-    print(f'{left_out} of {requests} requests without a scan, {differences} rounds with a difference')
     if differences:
+        print(f'{differences} rounds with a difference')
         return 1
+    print(f'{left_out} of {requests} requests without a scan')
     if left_out < requests / 4:  # then the two relays did much of the same work, and the comparison shows little
         print('fewer than a quarter of the requests went without a scan')
         return 1
