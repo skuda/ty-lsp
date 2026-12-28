@@ -1,11 +1,12 @@
 # ty-lsp
 
-A Claude Code plugin for Python files (`.py` and `.pyi`). Its Python relay runs
-[`ty server`](https://github.com/astral-sh/ty) and passes Language Server Protocol
-messages between Claude Code and ty over standard input and output.
+ty as the Python language server for coding agents: a plugin for Claude Code, a language server for
+opencode, and a read-only MCP server for Codex and other MCP clients. See [Other agents](#other-agents)
+for the last two.
 
-The repository also has a read-only MCP server, `ty-lsp-mcp`, for agents without a language
-server client. See [Other agents](#other-agents).
+A Python relay runs [`ty server`](https://github.com/astral-sh/ty) for `.py` and `.pyi` files and passes
+Language Server Protocol messages between the agent and ty over standard input and output. The MCP
+server uses the same relay.
 
 ## Install
 
