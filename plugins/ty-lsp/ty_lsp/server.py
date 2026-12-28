@@ -61,7 +61,7 @@ def copy_out(server: subprocess.Popen[bytes], dst: IO[bytes], relay: Relay, init
     assert server.stdout is not None
     while (parts := read_raw(server.stdout)) is not None:
         init_id = copy_frame(*parts, dst, relay, init_id)
-        del parts
+        del parts  # an answer can be large, and the next one can come hours later
     try:
         code = server.wait(timeout=10)
     except subprocess.TimeoutExpired:

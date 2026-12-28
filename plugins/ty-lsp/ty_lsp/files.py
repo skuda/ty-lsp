@@ -64,7 +64,7 @@ def look(path: str | bytes) -> Fingerprint | int | None:
 
 
 def compared(path: str, coverage: Mapping[str, bool]) -> bool:
-    """Whether a scan with this coverage (Relay.scan) compares path: the nearest of path and its
+    """Whether a scan with this coverage (Relay.scan_folders) compares path: the nearest of path and its
     ancestors that is in coverage was read, and no name below that one is skipped."""
     while path not in coverage:
         parent = os.path.dirname(path)

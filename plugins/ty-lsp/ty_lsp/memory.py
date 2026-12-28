@@ -27,7 +27,7 @@ def memory_bytes(value: str) -> int | None:
 
 
 def open_pidfd(pid: int) -> int | None:
-    """A pidfd of pid, or None where there is none (Linux before 5.3, Python before 3.9)."""
+    """A pidfd of pid, or None where there is none (Linux before 5.3, a Python built for an older Linux)."""
     if sys.platform != 'linux':
         return None
     try:

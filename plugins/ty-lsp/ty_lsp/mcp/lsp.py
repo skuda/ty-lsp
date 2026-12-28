@@ -61,7 +61,8 @@ class InitializeResult(TypedDict):
 
 
 class Method[Result](str):
-    """The result type is what ty sends for the capabilities in Ty.start; LSP allows other forms."""
+    """The name of a request, with the type of its result. This is the form that ty sends for the capabilities in
+    Ty.start; LSP allows others."""
 
 
 INITIALIZE = Method[InitializeResult]('initialize')

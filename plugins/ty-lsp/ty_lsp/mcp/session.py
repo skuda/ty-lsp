@@ -118,7 +118,7 @@ class Ty:
     def read_answers(self, pipe: IO[bytes], inbox: Inbox, outbox: Outbox) -> None:
         while (parts := read_raw(pipe)) is not None:
             self.receive(decoded(parts[1]), inbox, outbox)
-            del parts
+            del parts  # an answer can be large, and the next one can come hours later
         inbox.put(None)
 
     def receive(self, msg: Message | None, inbox: Inbox, outbox: Outbox) -> None:

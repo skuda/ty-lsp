@@ -185,16 +185,17 @@ class Relay:
         return self.resync_frames(skip=skip) + report
 
     def scan(self) -> tuple[State, dict[str, bool]]:
+        """Compare all folders, with a new watch. The result is that of scan_folders."""
         self.watch = WATCH([folder for folder in self.folders if folder not in self.unwatched])
         state, coverage = self.scan_folders(self.folders)
         self.watch.done(len(state))
         return state, coverage
 
     def scan_folders(self, folders: list[str]) -> tuple[State, dict[str, bool]]:
-        """(state, coverage) of the folders. state merges what disk_state gives for each
-        folder. coverage maps each folder, and each path that disk_state could not read, to whether the
-        scan read it (see compared). A folder over MAX_WATCHED is compared from then on by its own
-        configuration files only: coverage has the folder as not read and those files as read."""
+        """(state, coverage) of the folders. state merges what disk_state gives for each folder. coverage maps
+        each folder, and each path that disk_state could not read, to whether the scan read it (see compared). A folder
+        over MAX_WATCHED is compared from then on by its own configuration files only: coverage has the folder as not
+        read and those files as read."""
         state: State = {}
         coverage: dict[str, bool] = {}
         for folder in folders:
