@@ -37,10 +37,12 @@ SERVER = FAKE_IO + textwrap.dedent("""\
 
 
 class TestResults(unittest.TestCase):
-    def test_table_in_the_comparison(self) -> None:
+    def test_table_in_the_pages(self) -> None:
         files = sorted((BENCHMARKS / 'results').glob('*.json'))
         table = subprocess.check_output([sys.executable, BENCHMARKS / 'report.py', *files], text=True)
-        self.assertIn(table, (BENCHMARKS.parent / 'docs/comparison.md').read_text())
+        for page in ('README.md', 'docs/comparison.md'):
+            with self.subTest(page):
+                self.assertIn(table, (BENCHMARKS.parent / page).read_text())
 
 
 class TestSession(Tree):
