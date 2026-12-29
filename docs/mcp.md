@@ -1,9 +1,9 @@
 # The MCP server
 
-`plugins/ty-lsp/bin/ty-lsp-mcp` is an MCP server on standard input and output. For Codex:
+`ty-lsp-mcp` is an MCP server on standard input and output. For Codex:
 
 ```sh
-codex mcp add ty-lsp -- /path/to/ty-lsp/plugins/ty-lsp/bin/ty-lsp-mcp
+codex mcp add ty-lsp -- uvx --from ty-lsp ty-lsp-mcp
 ```
 
 The workspace root is `--root DIR`, else `TY_LSP_ROOT`, else the directory that the client starts the

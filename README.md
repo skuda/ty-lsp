@@ -75,10 +75,10 @@ disable it and reload.
 
 ### Codex and other MCP clients
 
-Clone this repository, and use the absolute path of the clone in place of `/path/to/ty-lsp`:
+With [uv](https://docs.astral.sh/uv/), for Codex:
 
 ```sh
-codex mcp add ty-lsp -- /path/to/ty-lsp/plugins/ty-lsp/bin/ty-lsp-mcp
+codex mcp add ty-lsp -- uvx --from ty-lsp ty-lsp-mcp
 ```
 
 The server has the tools `references`, `callers`, `definition`, `hover` and `diagnostics`. None of them
@@ -87,7 +87,7 @@ the choice of the workspace, and the limits.
 
 ### opencode
 
-Clone this repository, and add the server to `opencode.json`:
+Add the server to `opencode.json`:
 
 ```json
 {
@@ -95,12 +95,15 @@ Clone this repository, and add the server to `opencode.json`:
     "pyright": { "disabled": true },
     "ty": { "disabled": true },
     "ty-lsp": {
-      "command": ["/path/to/ty-lsp/plugins/ty-lsp/bin/ty-lsp-server"],
+      "command": ["uvx", "--from", "ty-lsp", "ty-lsp-server"],
       "extensions": [".py", ".pyi"]
     }
   }
 }
 ```
+
+Without uv, run `python3 -m pip install ty-lsp` and use the commands `ty-lsp-mcp` and `ty-lsp-server`, or clone
+this repository and use the absolute paths of the files in `plugins/ty-lsp/bin`.
 
 In opencode 1.18.29, the model gets the `lsp` tool only with `OPENCODE_EXPERIMENTAL_LSP_TOOL=true`.
 

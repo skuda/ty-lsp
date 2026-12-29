@@ -36,9 +36,9 @@ error, so two programs in `checks/` look for one:
 ## What the CI runs
 
 Each pull request and each push to `main` runs these tests and checks with the versions in `uv.lock`: the tests on
-Linux and on macOS, and on Linux also with Python 3.13 and 3.14. A pull request can merge only when the tests pass
-on both systems. Each night, the tests run with the newest ty, and the random test runs 600 rounds, on Linux and on
-macOS.
+Linux and on macOS, and on Linux also with Python 3.13 and 3.14. It also builds the package, installs it, and asks
+it a question (`checks/installed.py`). A pull request can merge only when the tests pass on both systems. Each night,
+the tests run with the newest ty, and the random test runs 600 rounds, on Linux and on macOS.
 
 [How the relay works](docs/design.md) is the place to start reading. [The benchmark](benchmarks/README.md)
 repeats the comparison with Pyright.
