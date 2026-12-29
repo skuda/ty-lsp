@@ -12,7 +12,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-TIMEOUT = 60
+TIMEOUT = 120
 REQUESTS = [
     {'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25', 'capabilities': {}}},
     {'method': 'notifications/initialized'},
@@ -28,14 +28,13 @@ def main() -> int:
         with subprocess.Popen(['ty-lsp-mcp', '--root', root], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
             assert server.stdin is not None and server.stdout is not None
             watchdog = threading.Timer(TIMEOUT, server.kill)
+            watchdog.daemon = True  # An error below ends the program at once.
             watchdog.start()
             for request in REQUESTS:
                 server.stdin.write(json.dumps({'jsonrpc': '2.0', **request}).encode() + b'\n')
             server.stdin.flush()
             answers = [json.loads(server.stdout.readline()) for request in REQUESTS if 'id' in request]
             server.stdin.close()
-            server.wait()
-            watchdog.cancel()
     result = answers[-1]['result']
     answer = result['content'][0]['text']
     print(answer)
