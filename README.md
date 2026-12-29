@@ -38,13 +38,21 @@ the observation or the ty issue behind it.
 ## Compared with Pyright
 
 Both servers did the same 47 operations on [home-assistant/core](https://github.com/home-assistant/core)
-(21,363 Python files), on a machine that ran nothing else:
+(21,363 Python files), on a machine that ran nothing else. The table has the range of seven sessions with ty
+and two with Pyright. The memory is that of the server's processes, the relay included.
 
 | | ty and the relay | Pyright |
 | --- | --- | --- |
-| Time of 10 searches for references, callers and symbols | 2.9 to 3.1 s | 332 to 339 s |
-| Requests without an answer after 60 seconds | 0 | 6 and 7 |
-| Peak memory of a session | 2.9 to 3.0 GiB | 3.9 to 4.0 GiB |
+| Time of 25 small operations (hover, definition, symbols of a file) | 0.3 to 0.4 s | 2.0 s |
+| Time of 10 searches (references and callers of classes and functions, symbols of the workspace) | 2.9 to 3.1 s | 332 to 339 s |
+| Time of 12 searches for references of common names (such as `data`, `name`, `state`) | 4.1 to 4.3 s | 332 to 335 s |
+| Failed requests | 0 | 6 and 7 |
+| Peak memory, small operations | 0.13 GiB | 0.5 GiB |
+| Peak memory, 10 searches | 1.8 to 1.9 GiB | 3.9 GiB |
+| Peak memory, 12 searches | 2.9 to 3.0 GiB | 3.9 to 4.0 GiB |
+| Memory after 30 idle seconds | 2.9 GiB | 3.6 to 3.7 GiB |
+
+A request without an answer after 60 seconds counts as failed, and its 60 seconds are in the time.
 
 This is one large project on one machine. The answers were not always the same: in 5 of the 14 reference
 searches that both answered, Pyright had 1 to 20 places that ty did not have, and in 2 of them ty had 2 and 17
