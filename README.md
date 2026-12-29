@@ -326,3 +326,6 @@ error, so two programs in `checks/` look for one:
   of a relay that scans before each request.
 - `python3 checks/faults.py` puts the small faults of `checks/faults.diff` into the code, one at a time, and
   checks that a test fails for each of them.
+
+Each pull request and each push to `main` runs these tests and checks with the versions in `uv.lock`. Each night,
+the tests run with the newest ty, and the random test runs 600 rounds, on Linux and on macOS.

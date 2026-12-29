@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,7 @@ from ty_lsp.watch import fsevents
 
 BIN = os.path.join(PLUGIN, 'bin')
 SCRIPT = os.path.join(BIN, 'ty-lsp-server')
+TY = os.environ.get('TY_LSP_TEST_BIN') or shutil.which('ty')  # a real ty; the tests that need it skip without one
 TY_TABLE = '[project]\nname = "x"\n\n[tool.ty.rules]\n'
 
 # The start of a stand-in for `ty server`. It has its own LSP framing, so the tests also check the relay's.

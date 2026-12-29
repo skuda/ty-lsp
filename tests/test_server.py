@@ -14,10 +14,11 @@ import unittest
 import unittest.mock
 from typing import TextIO, cast
 
-from support import BIN, FAKE_IO, FAKE_TY, TY_TABLE, Tree, did_open, initialize, read_message, write
+from support import BIN, FAKE_IO, FAKE_TY, SCRIPT, TY, TY_TABLE, Tree, did_open, initialize, read_message, write
 from ty_lsp.executable import sha256_of
 from ty_lsp.frames import frame
-from ty_lsp.messages import Json, Message
+from ty_lsp.mcp.lsp import DOCUMENT_SYMBOL, Symbol
+from ty_lsp.messages import Json, Message, Object
 from ty_lsp.relay import Relay
 from ty_lsp.server import copy_out
 from ty_lsp.uris import to_uri
@@ -233,3 +234,51 @@ class TestRelayEndToEnd(Tree):
         self.assertEqual(answers[0]['result'], {'capabilities': {'textDocumentSync': {'openClose': True, 'change': 1}}})
         self.assertEqual(answers[1], {'jsonrpc': '2.0', 'id': 1, 'result': None})
         self.assertIn(b'"id":0', run.stdout.replace(b' ', b''))
+
+
+@unittest.skipUnless(TY, 'no ty binary')
+class TestWithTy(Tree):
+    def test_an_open_document_follows_the_disk_and_the_client(self) -> None:
+        path = self.p('defs.py')
+        write(self.p('ty.toml'))
+        write(path, 'def one(): ...\n')
+        env = dict(os.environ, TY_LSP_BIN=str(TY), TY_LSP_MEMORY_MAX='off')
+        with subprocess.Popen(
+            [sys.executable, SCRIPT], env=env, cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as server:
+            limit = threading.Timer(60, server.terminate)  # ends a wait for an answer that does not come
+            limit.start()
+            self.addCleanup(limit.cancel)
+
+            def send(message: Message) -> None:
+                assert server.stdin is not None
+                server.stdin.write(frame(message))
+                server.stdin.flush()
+
+            def answer(request: Message) -> object:
+                assert server.stdout is not None
+                send(request)
+                while (reply := read_message(server.stdout)).get('id') != request['id'] or 'method' in reply:
+                    pass
+                return reply['result']
+
+            def functions() -> list[str]:
+                document: Object = {'textDocument': {'uri': to_uri(path)}}
+                symbols = answer({'jsonrpc': '2.0', 'id': 1, 'method': DOCUMENT_SYMBOL, 'params': document})
+                return [symbol['name'] for symbol in cast(list[Symbol], symbols)]
+
+            result = cast(dict[str, Object], answer(initialize(self.root)))
+            sync = result['capabilities']['textDocumentSync']
+            self.assertEqual(sync['change'] if isinstance(sync, dict) else sync, 1)
+            send({'jsonrpc': '2.0', 'method': 'initialized', 'params': {}})
+            send(did_open(path, 'def one(): ...\n'))
+            self.assertEqual(functions(), ['one'])
+            write(path, 'def two(): ...\n')
+            self.assertEqual(functions(), ['two'])
+            os.remove(path)  # so that only the client has the next text
+            document: Object = {'uri': to_uri(path), 'version': 2}
+            changes: Object = {'textDocument': document, 'contentChanges': [{'text': 'def three(): ...\n'}]}
+            send({'jsonrpc': '2.0', 'method': 'textDocument/didChange', 'params': changes})
+            self.assertEqual(functions(), ['three'])
+            answer({'jsonrpc': '2.0', 'id': 1, 'method': 'shutdown'})
+            send({'jsonrpc': '2.0', 'method': 'exit'})
