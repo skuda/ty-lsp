@@ -11,5 +11,6 @@ ty-lsp is a relay between coding agents and `ty server`, and an MCP server on to
 - Give each behavior a test that fails without the change. `tests/support.py` has a stand-in for ty, and the tests
   with a real ty use the one on `PATH`.
 - Write a number or a claim about ty into the docs only after a test showed it, with the version of ty.
-- The version is in `pyproject.toml`, `plugins/ty-lsp/.claude-plugin/plugin.json` and `ty_lsp/__init__.py`. Claude Code
-  updates an installed plugin only when it changes.
+- `uv version <version>` writes a new version into `pyproject.toml` and `uv.lock`. Write the same one into
+  `plugins/ty-lsp/.claude-plugin/plugin.json` and `plugins/ty-lsp/ty_lsp/__init__.py`. Claude Code updates an installed
+  plugin only when its version changes.

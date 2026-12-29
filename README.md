@@ -86,7 +86,7 @@ In a test, Codex 0.167.1 did not pass the variables of its own environment to th
 [variable](https://github.com/skuda/ty-lsp#configuration) with `--env`:
 
 ```sh
-codex mcp add ty-lsp --env TY_LSP_BIN=/path/to/ty -- /path/to/ty-lsp/plugins/ty-lsp/bin/ty-lsp-mcp
+codex mcp add ty-lsp --env TY_LSP_BIN=/path/to/ty -- uvx --from ty-lsp ty-lsp-mcp
 ```
 
 The server has the tools `references`, `callers`, `definition`, `hover` and `diagnostics`. None of them

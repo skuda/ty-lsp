@@ -1,7 +1,7 @@
 name: release
 
-# To make a release: write the version in CHANGELOG.md, pyproject.toml, plugin.json and ty_lsp/__init__.py, merge that,
-# then publish a GitHub release with the tag v<version>.
+# To make a release: write the version in all its files (AGENTS.md names them) and in CHANGELOG.md, merge that, then
+# publish a GitHub release of that commit with the tag v<version>.
 on:
   release:
     types: [published]
@@ -26,6 +26,11 @@ jobs:
         run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
       - name: Build
         run: uv build
+      # Before the next step runs ty, so ty cannot change what is published. A wrong answer still stops the release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
       - name: Ask the installed package
         run: |
           uv sync --locked
@@ -33,10 +38,6 @@ jobs:
           for archive in dist/*; do
             uv run --isolated --no-project --with "$archive" checks/installed.py
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist
-          path: dist/
 
   # PyPI trusts this workflow with this environment, so there is no token. Only this job can ask for that trust.
   publish:
