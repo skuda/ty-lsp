@@ -2,7 +2,7 @@
 
 from typing import NotRequired, TypedDict
 
-type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
+type Json = bool | int | float | str | list[Json] | dict[str, Json] | None
 type Object = dict[str, Json]
 type RequestId = str | int | None
 
