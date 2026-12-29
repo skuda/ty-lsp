@@ -3,7 +3,7 @@
 The version numbers follow [semantic versioning](https://semver.org/). Before 1.0, a minor version can change
 behavior.
 
-## 0.6.0 (not released yet)
+## 0.6.0 (2026-12-29)
 
 - ty-lsp is a Python package with the commands `ty-lsp-server` and `ty-lsp-mcp`, so an agent can start it with
   `uvx` and without a clone of the repository.
