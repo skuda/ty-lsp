@@ -28,7 +28,7 @@ def main() -> int:
         with subprocess.Popen(['ty-lsp-mcp', '--root', root], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
             assert server.stdin is not None and server.stdout is not None
             watchdog = threading.Timer(TIMEOUT, server.kill)
-            watchdog.daemon = True  # An error below ends the program at once.
+            watchdog.daemon = True  # It must not keep the program alive after an error.
             watchdog.start()
             for request in REQUESTS:
                 server.stdin.write(json.dumps({'jsonrpc': '2.0', **request}).encode() + b'\n')
