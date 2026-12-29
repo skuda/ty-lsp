@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import textwrap
@@ -83,7 +84,14 @@ class TestSession(Tree):
         with self.assertRaisesRegex(SystemExit, 'Server ended'):
             self.run_session()
 
-    def test_a_server_that_ends_in_the_idle_time_is_reported(self) -> None:
-        self.enterContext(patch.object(subprocess.Popen, 'poll', return_value=1))
-        with self.assertRaisesRegex(SystemExit, 'Server ended'):
-            self.run_session()
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'reads /proc')
+class TestMemory(unittest.TestCase):
+    def test_a_running_process(self) -> None:
+        self.assertGreater(session.memory_mb(os.getpid()), 1)
+
+    def test_a_process_that_ended_is_reported(self) -> None:
+        with subprocess.Popen([sys.executable, '-c', '']) as process:
+            pass
+        with self.assertRaisesRegex(SystemExit, 'server ended'):
+            session.memory_mb(process.pid)
