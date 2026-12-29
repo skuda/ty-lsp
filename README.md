@@ -59,7 +59,7 @@ A request without an answer after 60 seconds counts as failed, and its 60 second
 This is one large project on one machine. The answers were not always the same: in 5 of the 14 reference
 searches that both answered, Pyright had 1 to 20 places that ty did not have, and in 2 of them ty had 2 and 17
 places that Pyright did not have.
-[The comparison](https://github.com/skuda/ty-lsp/blob/main/docs/comparison.md) has all numbers, and
+[The comparison](https://github.com/skuda/ty-lsp/blob/main/docs/comparison.md) says how this was measured, and
 [the benchmark](https://github.com/skuda/ty-lsp/tree/main/benchmarks) has the programs to repeat it.
 
 ## Install
@@ -86,17 +86,17 @@ disable it and reload.
 
 ### Codex and other MCP clients
 
-Clone this repository, and use the absolute path of the clone in place of `/path/to/ty-lsp`:
+With [uv](https://docs.astral.sh/uv/), for Codex:
 
 ```sh
-codex mcp add ty-lsp -- /path/to/ty-lsp/plugins/ty-lsp/bin/ty-lsp-mcp
+codex mcp add ty-lsp -- uvx --from ty-lsp ty-lsp-mcp
 ```
 
 In a test, Codex 0.167.1 did not pass the variables of its own environment to the server. Give a
 [variable](https://github.com/skuda/ty-lsp#configuration) with `--env`:
 
 ```sh
-codex mcp add ty-lsp --env TY_LSP_BIN=/path/to/ty -- /path/to/ty-lsp/plugins/ty-lsp/bin/ty-lsp-mcp
+codex mcp add ty-lsp --env TY_LSP_BIN=/path/to/ty -- uvx --from ty-lsp ty-lsp-mcp
 ```
 
 The server has the tools `references`, `callers`, `definition`, `hover` and `diagnostics`. None of them
@@ -105,7 +105,7 @@ the choice of the workspace, and the limits.
 
 ### opencode
 
-Clone this repository, and add the server to `opencode.json`:
+Add the server to `opencode.json`:
 
 ```json
 {
@@ -113,12 +113,15 @@ Clone this repository, and add the server to `opencode.json`:
     "pyright": { "disabled": true },
     "ty": { "disabled": true },
     "ty-lsp": {
-      "command": ["/path/to/ty-lsp/plugins/ty-lsp/bin/ty-lsp-server"],
+      "command": ["uvx", "--from", "ty-lsp", "ty-lsp-server"],
       "extensions": [".py", ".pyi"]
     }
   }
 }
 ```
+
+Without uv, run `python3 -m pip install ty-lsp` and use the commands `ty-lsp-mcp` and `ty-lsp-server`, or clone
+this repository and use the absolute paths of the files in `plugins/ty-lsp/bin`.
 
 In opencode 1.18.29, the model gets the `lsp` tool only with `OPENCODE_EXPERIMENTAL_LSP_TOOL=true`.
 
