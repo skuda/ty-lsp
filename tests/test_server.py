@@ -246,8 +246,9 @@ class TestWithTy(Tree):
         with subprocess.Popen(
             [sys.executable, SCRIPT], env=env, cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as server:
-            self.addCleanup(server.kill)
-            assert server.stdin is not None and server.stdout is not None
+            limit = threading.Timer(60, server.terminate)  # ends a wait for an answer that does not come
+            limit.start()
+            self.addCleanup(limit.cancel)
 
             def send(message: Message) -> None:
                 assert server.stdin is not None
@@ -266,14 +267,15 @@ class TestWithTy(Tree):
                 symbols = answer({'jsonrpc': '2.0', 'id': 1, 'method': DOCUMENT_SYMBOL, 'params': document})
                 return [symbol['name'] for symbol in cast(list[Symbol], symbols)]
 
-            result = cast(dict[str, dict[str, Object]], answer(initialize(self.root)))
-            self.assertEqual(result['capabilities']['textDocumentSync']['change'], 1)
+            result = cast(dict[str, Object], answer(initialize(self.root)))
+            sync = result['capabilities']['textDocumentSync']
+            self.assertEqual(sync['change'] if isinstance(sync, dict) else sync, 1)
             send({'jsonrpc': '2.0', 'method': 'initialized', 'params': {}})
             send(did_open(path, 'def one(): ...\n'))
             self.assertEqual(functions(), ['one'])
             write(path, 'def two(): ...\n')
             self.assertEqual(functions(), ['two'])
-            write(path, 'def three(): ...\n')
+            os.remove(path)  # so that only the client has the next text
             document: Object = {'uri': to_uri(path), 'version': 2}
             changes: Object = {'textDocument': document, 'contentChanges': [{'text': 'def three(): ...\n'}]}
             send({'jsonrpc': '2.0', 'method': 'textDocument/didChange', 'params': changes})
