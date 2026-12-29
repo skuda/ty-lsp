@@ -21,9 +21,9 @@ environment to the server. Give it one with `--env`, for example
 | `hover` | The type or signature, and the docstring |
 | `diagnostics` | The errors and warnings of ty for one file |
 
-The tools take a symbol by name, for example `load`, `Store.load` or `package.module.Store`. When
-more than one definition matches, the answer lists them. For a local name or a dependency, pass
-`file` and `line`, and `column` when the line has the name for more than one symbol.
+`diagnostics` takes a file. The other tools take a symbol by name, for example `load`, `Store.load` or
+`package.module.Store`. When more than one definition matches, the answer lists them. For a local name or a
+dependency, pass `file` and `line`, and `column` when the line has the name for more than one symbol.
 
 ## Limits
 

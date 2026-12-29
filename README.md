@@ -27,8 +27,8 @@ from the old text. ty-lsp runs `ty server` behind a relay that closes this gap:
 
 - **Changes on disk.** Before it passes on a request, the relay tells ty which files changed. It scans the
   project for that, and on Linux and macOS it leaves the scan out when the system reports no change.
-- **Monorepos and worktrees.** It finds the nested projects of a workspace. When the agent opens a file of
-  another project or worktree, the relay adds that project to the running server.
+- **Monorepos and worktrees.** It finds the nested projects that have a ty configuration. When the agent opens
+  a file of another such project or worktree, the relay adds it to the running server.
 - **Memory.** On Linux with systemd, it limits the memory of ty, by default to 4 GiB.
 - **Known problems of ty.** It avoids them until a release has the fix.
 
@@ -47,7 +47,8 @@ Both servers did the same 47 operations on [home-assistant/core](https://github.
 | Peak memory of a session | 2.9 to 3.0 GiB | 3.9 to 4.0 GiB |
 
 This is one large project on one machine. The answers were not always the same: in 5 of the 14 reference
-searches that both answered, Pyright had 1 to 20 places that ty did not have.
+searches that both answered, Pyright had 1 to 20 places that ty did not have, and in 2 of them ty had 2 and 17
+places that Pyright did not have.
 [The comparison](https://github.com/skuda/ty-lsp/blob/main/docs/comparison.md) has all numbers, and
 [the benchmark](https://github.com/skuda/ty-lsp/tree/main/benchmarks) has the programs to repeat it.
 
@@ -59,9 +60,9 @@ You need Linux or macOS, Python 3.12 or newer as `python3`, and ty:
 python3 -m pip install ty==1.5.0
 ```
 
-The relay runs the first ty it finds: `TY_LSP_BIN`, then `.venv/bin/ty` in a project of the workspace, then
-`ty` on `PATH`. A project's `.venv/bin/ty` runs with your permissions, so open only projects you trust, or
-set `TY_LSP_BIN` to the absolute path of a ty that you trust.
+The relay runs the first ty it finds: `TY_LSP_BIN`, then `.venv/bin/ty` in a project of the workspace or in the
+directory that the relay starts in, then `ty` on `PATH`. A project's `.venv/bin/ty` runs with your permissions,
+so open only projects you trust, or set `TY_LSP_BIN` to the absolute path of a ty that you trust.
 
 ### Claude Code
 
@@ -79,6 +80,13 @@ With [uv](https://docs.astral.sh/uv/), for Codex:
 
 ```sh
 codex mcp add ty-lsp -- uvx --from ty-lsp ty-lsp-mcp
+```
+
+In a test, Codex 0.167.1 did not pass the variables of its own environment to the server. Give a
+[variable](https://github.com/skuda/ty-lsp#configuration) with `--env`:
+
+```sh
+codex mcp add ty-lsp --env TY_LSP_BIN=/path/to/ty -- /path/to/ty-lsp/plugins/ty-lsp/bin/ty-lsp-mcp
 ```
 
 The server has the tools `references`, `callers`, `definition`, `hover` and `diagnostics`. None of them
@@ -109,7 +117,7 @@ In opencode 1.18.29, the model gets the `lsp` tool only with `OPENCODE_EXPERIMEN
 
 ## Configuration
 
-Set these variables before you start the agent:
+Set these variables before you start the agent, and for Codex with `--env` as above:
 
 | Variable | Effect |
 | --- | --- |
@@ -127,6 +135,8 @@ Set these variables before you start the agent:
   symbol, search for the text of its name too.
 - On macOS, an answer in a large workspace can miss
   [some kinds of changes](https://github.com/skuda/ty-lsp/blob/main/docs/design.md#macos) for up to 60 seconds.
+- In a workspace folder with more than 50,000 directories and Python files, the relay compares only the
+  configuration files of the folder. An answer can then miss a change on disk.
 - The memory limit needs a systemd user manager and a `busctl` that can pass a pidfd. Ubuntu 26.04 has one,
   and Ubuntu 24.04 does not. Without it, ty runs without a limit.
 
