@@ -59,7 +59,7 @@ A request without an answer after 60 seconds counts as failed, and its 60 second
 This is one large project on one machine. The answers were not always the same: in 5 of the 14 reference
 searches that both answered, Pyright had 1 to 20 places that ty did not have, and in 2 of them ty had 2 and 17
 places that Pyright did not have.
-[The comparison](https://github.com/skuda/ty-lsp/blob/main/docs/comparison.md) has all numbers, and
+[The comparison](https://github.com/skuda/ty-lsp/blob/main/docs/comparison.md) says how this was measured, and
 [the benchmark](https://github.com/skuda/ty-lsp/tree/main/benchmarks) has the programs to repeat it.
 
 ## Install
