@@ -39,7 +39,9 @@ the observation or the ty issue behind it.
 
 Both servers did the same 47 operations on [home-assistant/core](https://github.com/home-assistant/core)
 (21,363 Python files), on a machine that ran nothing else. The table has the range of seven sessions with ty
-and two with Pyright. The memory is that of the server's processes, the relay included.
+and two with Pyright. In each session, one server did the three groups of operations in the order of the
+table, so a peak includes what the server kept from the groups before. The memory is that of the server's
+processes, the relay included.
 
 | | ty and the relay | Pyright |
 | --- | --- | --- |
