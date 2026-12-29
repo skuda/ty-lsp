@@ -20,7 +20,7 @@ ROWS = (
     'Peak memory, small operations',
     f'Peak memory, {medium} searches',
     f'Peak memory, {heavy} searches',
-    'Memory 33 seconds after the last request',
+    'Memory after 30 idle seconds',
 )
 
 
@@ -63,7 +63,7 @@ def references(session: Session) -> dict[str, set[Place] | None]:
         if call['method'] == 'references':
             if 'places' not in call:
                 sys.exit('--answers needs full session files with places')
-            answers[call['symbol']] = None if call['error'] else {tuple(place) for place in call['places']}
+            answers[call['symbol']] = {tuple(at) for at in call['places']} if call['error'] is None else None
     return answers
 
 

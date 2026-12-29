@@ -205,14 +205,13 @@ class Client:
             try:
                 reply = self.replies.get(timeout=max(0, start + REQUEST_SECS - time.monotonic()))
             except queue.Empty:
+                secs = time.monotonic() - start
                 self.send(notification('$/cancelRequest', {'id': self.number}))
-                reply = Message(error={'message': f'no answer in {REQUEST_SECS} s'})
-                break
+                return Message(error={'message': f'no answer in {REQUEST_SECS} s'}), secs
             if reply is None:
                 sys.exit(f'Server ended during {method}')
             if reply.get('id') == self.number:  # Skip late answers to cancelled requests.
-                break
-        return reply, time.monotonic() - start
+                return reply, time.monotonic() - start
 
     def locate(self, name: str, pattern: str) -> tuple[str, Object]:
         """Open a file, and return its symbol and the parameters of a request about it."""
@@ -271,10 +270,12 @@ def measure(client: Client, server: str, stages: list[str]) -> Session:
     stage = stages[0]
 
     def sample() -> None:
-        while not stop.is_set():
-            now = stage
-            peaks[now] = max(peaks.get(now, 0), round(memory_mb(client.process.pid)))
-            stop.wait(0.5)
+        while True:
+            now, mb = stage, round(memory_mb(client.process.pid))
+            if now == stage:  # a stage can end during the read
+                peaks[now] = max(peaks.get(now, 0), mb)
+            if stop.wait(0.5):
+                return
 
     with ThreadPoolExecutor(1) as pool:
         sampler = pool.submit(sample)
@@ -290,8 +291,13 @@ def measure(client: Client, server: str, stages: list[str]) -> Session:
         finally:
             stop.set()
         sampler.result()  # raises the error that ended the sampler
+    if peaks.keys() != set(stages):
+        sys.exit('A stage has no reading of the memory')
     time.sleep(IDLE_SECS)
-    return Session(server=server, peak_mb=peaks, idle_mb=round(memory_mb(client.process.pid)), calls=calls)
+    idle = round(memory_mb(client.process.pid))
+    if client.process.poll() is not None:
+        sys.exit('Server ended before the session finished')
+    return Session(server=server, peak_mb=peaks, idle_mb=idle, calls=calls)
 
 
 def run(directory: Path, server: str, stages: list[str]) -> Session:

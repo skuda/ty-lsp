@@ -281,7 +281,7 @@ Pyright.
 | Peak memory, small operations | 0.13 GiB | 0.5 GiB |
 | Peak memory, 10 searches | 1.8 to 1.9 GiB | 3.9 GiB |
 | Peak memory, 12 searches | 2.9 to 3.0 GiB | 3.9 to 4.0 GiB |
-| Memory 33 seconds after the last request | 2.9 GiB | 3.6 to 3.7 GiB |
+| Memory after 30 idle seconds | 2.9 GiB | 3.6 to 3.7 GiB |
 
 Memory is Pss plus SwapPss of the server's processes, the relay included, read about twice a second. A
 peak includes the pause after its operations: 13 seconds after the small ones, and 3 seconds after each

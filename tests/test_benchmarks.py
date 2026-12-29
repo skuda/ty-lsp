@@ -74,11 +74,16 @@ class TestSession(Tree):
         self.assertEqual((call['error'], call['n']), (None, 1))
 
     def test_a_failed_read_of_the_memory_ends_the_session(self) -> None:
-        self.memory.side_effect = PermissionError
+        self.memory.side_effect = [PermissionError, 64]  # for the peak and for the idle time
         with self.assertRaises(PermissionError):
             self.run_session()
 
     def test_a_server_that_ends_is_reported(self) -> None:
         self.fake_ty(FAKE_IO + "send({'id': read()['id'], 'result': {}})\n", self.server)
+        with self.assertRaisesRegex(SystemExit, 'Server ended'):
+            self.run_session()
+
+    def test_a_server_that_ends_in_the_idle_time_is_reported(self) -> None:
+        self.enterContext(patch.object(subprocess.Popen, 'poll', return_value=1))
         with self.assertRaisesRegex(SystemExit, 'Server ended'):
             self.run_session()
