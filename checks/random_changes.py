@@ -6,9 +6,9 @@ unnecessary, and the other scans before each request. Both must send the same me
 Each round makes a new project and has its own seed. A difference is printed with the seed of its round, and
 `--rounds 1 --seed N` makes the same changes again.
 
-The README names the changes on macOS that an answer can miss for a time. One is the deletion of a file with hard links,
-so the program makes none there. Another one is a change whose event comes late, so the program repeats a round with a
-difference there, and only the second run counts."""
+docs/design.md names the changes on macOS that an answer can miss for a time. One is the deletion of a file with hard
+links, so the program makes none there. Another one is a change whose event comes late, so the program repeats a round
+with a difference there, and only the second run counts."""
 
 import argparse
 import io
