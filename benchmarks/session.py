@@ -297,6 +297,8 @@ def measure(client: Client, server: str, stages: list[str]) -> Session:
         sys.exit('A stage has no reading of the memory')
     time.sleep(IDLE_SECS)
     idle = round(memory_mb(client.process.pid))
+    if client.process.poll() is not None:
+        sys.exit('Server ended before the session finished')
     return Session(server=server, peak_mb=peaks, idle_mb=idle, calls=calls)
 
 
